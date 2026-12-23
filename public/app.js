@@ -9,51 +9,54 @@
   const CHUNK_SIZE = 16 * 1024;
   const DC_HIGH_WATERMARK = 256 * 1024;
   const DC_LOW_WATERMARK = 64 * 1024;
-  const TARGET_AUDIO_MAX_BITRATE = 256_000;
-  const QUALITY_STORAGE_KEY = 'screenbeam_quality';
-  const QUALITY_PRESETS = {
-    max: {
-      label: 'Maximum quality',
-      desc: 'Native up to 4K, ideally 60 fps.',
-      width: 3840,
-      height: 2160,
-      fps: 60,
-      maxBitrate4k: 30_000_000,
-      maxBitrate1080: 15_000_000,
-      sdpMinKbps: 4000,
-      sdpStartKbps: 12000,
-      sdpMaxKbps: 30000,
+  const RES_STORAGE_KEY = 'screenbeam_resolution';
+  const FPS_STORAGE_KEY = 'screenbeam_fps';
+  const RES_OPTIONS = ['auto', '480p', '720p', '1080p'];
+  const FPS_OPTIONS = [15, 30, 60];
+  // Ordered low -> high for adaptive Auto stepping
+  const QUALITY_TIERS = [
+    {
+      key: '480p',
+      label: '480p',
+      width: 854,
+      height: 480,
+      maxBitrate: 2_000_000,
+      sdpMinKbps: 400,
+      sdpStartKbps: 1200,
+      sdpMaxKbps: 2200,
+      audioBitrate: 128_000,
     },
-    standard: {
-      label: 'Standard',
-      desc: '1080p, 30 fps.',
-      width: 1920,
-      height: 1080,
-      fps: 30,
-      maxBitrate4k: 15_000_000,
-      maxBitrate1080: 15_000_000,
-      sdpMinKbps: 2000,
-      sdpStartKbps: 6000,
-      sdpMaxKbps: 15000,
-    },
-    saver: {
-      label: 'Data saver',
-      desc: '720p for slower connections.',
+    {
+      key: '720p',
+      label: '720p',
       width: 1280,
       height: 720,
-      fps: 30,
-      maxBitrate4k: 4_000_000,
-      maxBitrate1080: 4_000_000,
-      sdpMinKbps: 500,
-      sdpStartKbps: 2000,
-      sdpMaxKbps: 4000,
+      maxBitrate: 4_500_000,
+      sdpMinKbps: 1000,
+      sdpStartKbps: 3000,
+      sdpMaxKbps: 5000,
+      audioBitrate: 192_000,
     },
-  };
-  const QUALITY_KEYS = ['max', 'standard', 'saver'];
+    {
+      key: '1080p',
+      label: '1080p',
+      width: 1920,
+      height: 1080,
+      maxBitrate: 12_000_000,
+      sdpMinKbps: 2500,
+      sdpStartKbps: 6000,
+      sdpMaxKbps: 12000,
+      audioBitrate: 256_000,
+    },
+  ];
   const MAX_ICE_RESTARTS = 4;
+  const MAX_WS_RECONNECT_ATTEMPTS = 8;
   const MAX_RECEIVED_PHOTOS = 25;
   const MAX_SAVED_FILES = 50;
+  const MAX_QUEUE_ITEMS = 50;
+  const MAX_FILE_BYTES = 512 * 1024 * 1024; // 512 MB hard safety cap per file
   const LARGE_VIDEO_BYTES = 200 * 1024 * 1024;
+  const PROGRESS_THROTTLE_MS = 150;
   const CONTROLS_IDLE_MS = 3000;
   const STATS_INTERVAL_MS = 2000;
   const DISPLAY_MODE_STORAGE_KEY = 'screenbeam_display_mode';
@@ -108,6 +111,8 @@
     btnReceiveBack: $('btn-receive-back'),
     receiveInstruction: $('receive-instruction'),
     codeDisplay: $('code-display'),
+    qrWrap: $('qr-wrap'),
+    qrImage: $('qr-image'),
     receiveStatus: $('receive-status'),
     receiveAlert: $('receive-alert'),
     receiveTransferBox: $('receive-transfer-box'),
@@ -142,6 +147,7 @@
     btnZoomReset: $('btn-zoom-reset'),
     btnZoomIn: $('btn-zoom-in'),
     btnStageFullscreen: $('btn-stage-fullscreen'),
+    btnStagePip: $('btn-stage-pip'),
     btnStageDownload: $('btn-stage-download'),
     btnStageFiles: $('btn-stage-files'),
     btnStageStop: $('btn-stage-stop'),
@@ -200,6 +206,8 @@
     panelProgressFill: $('panel-progress-fill'),
     filesEmpty: $('files-empty'),
     filesList: $('files-list'),
+    transferQueueList: $('transfer-queue-list'),
+    dropOverlay: $('drop-overlay'),
   };
 
   // ===== State =====
@@ -224,6 +232,7 @@
     configWaking: false,
     wsWaking: false,
     pendingJoinCode: null,
+    qrPrefillHint: false,
     wantsNewRoom: false,
 
     // Room
@@ -250,7 +259,10 @@
     lastRxStats: null,
 
     // Sharer media
-    qualityPreset: loadSavedQuality(), // 'max' | 'standard' | 'saver'
+    resolutionPreset: loadSavedResolution(), // 'auto' | '480p' | '720p' | '1080p'
+    fpsPreset: loadSavedFps(), // 15 | 30 | 60
+    autoTierIndex: detectInitialAutoTier(), // 0=480p, 1=720p, 2=1080p
+    goodStatsStreak: 0,
     shareKind: 'idle', // 'idle' | 'screen' | 'video' | 'photo' | 'video-transfer'
     shareLabel: '',
     localStream: null,
@@ -263,6 +275,7 @@
     localHasAudio: false,
     isSeeking: false,
     activeTransferCancel: null,
+    activeTransferId: null,
     activeTransferKind: null,
 
     // Receiver media
@@ -275,7 +288,11 @@
     currentPhotoIndex: -1,
     incomingFile: null,
     savedFiles: [], // [{ id, name, size, mimeType, url, direction: 'received' | 'sent' }]
+    transferQueue: [], // outbound queue items
+    transferHistory: [], // recent cancelled/failed outbound/inbound items for visibility
     sendingFile: false,
+    queueProcessing: false,
+    dragDepth: 0,
     controlsHideTimer: null,
     tapFullscreenDismissed: false,
     fitMode: loadSavedFitMode(), // 'fill' | 'crop' | 'original'
@@ -296,20 +313,28 @@
     applyQualityButtons();
     applyFitMode();
     applyZoom();
+    updatePipButton();
     bindEvents();
     loadConfig();
 
     const params = new URLSearchParams(location.search);
     const initialMode = params.get('mode');
     const prefillCode = params.get('code');
+    let prefilledFromQr = false;
     if (prefillCode) {
       el.codeInput.value = formatCode(prefillCode);
+      prefilledFromQr = Boolean(normalizeCode(prefillCode) && initialMode === 'share');
     }
 
     if (initialMode === 'receive') {
       enterReceiveMode(false);
     } else if (initialMode === 'share') {
       enterShareMode(false);
+      if (prefilledFromQr) {
+        state.qrPrefillHint = true;
+        el.shareStatusCode.textContent = 'Code loaded from QR — tap Connect.';
+        el.shareStatusCode.hidden = false;
+      }
     } else {
       showView('home', false);
     }
@@ -435,6 +460,9 @@
     // Receive
     el.btnReceiveBack.addEventListener('click', () => leaveToHome());
     el.btnNewCode.addEventListener('click', requestNewCode);
+    el.qrImage.addEventListener('error', () => {
+      el.qrWrap.hidden = true;
+    });
     el.btnReceiveKick.addEventListener('click', kickSharer);
     el.btnReceiveSendFile.addEventListener('click', openAnyFilePicker);
     el.btnReceiveLobbyFiles.addEventListener('click', openFilesPanel);
@@ -460,17 +488,26 @@
     el.btnZoomIn.addEventListener('click', () => changeZoom(ZOOM_STEP));
     el.btnZoomReset.addEventListener('click', () => setZoom(100));
     el.btnStageFullscreen.addEventListener('click', toggleFullscreen);
+    el.btnStagePip.addEventListener('click', togglePictureInPicture);
     el.btnStageStop.addEventListener('click', kickSharer);
     el.btnPhotoPrev.addEventListener('click', () => stepPhoto(-1));
     el.btnPhotoNext.addEventListener('click', () => stepPhoto(1));
     el.remoteVideo.addEventListener('dblclick', toggleFullscreen);
     el.remotePhoto.addEventListener('dblclick', toggleFullscreen);
     el.remoteVideo.addEventListener('resize', handleMediaSizeChange);
-    el.remoteVideo.addEventListener('loadedmetadata', handleMediaSizeChange);
+    el.remoteVideo.addEventListener('loadedmetadata', () => {
+      handleMediaSizeChange();
+      updatePipButton();
+    });
     el.remoteVideo.addEventListener('playing', () => {
       markServerAwake();
       hideLiveAlert();
+      updatePipButton();
+      requestWakeLock();
     });
+    el.remoteVideo.addEventListener('enterpictureinpicture', updatePipButton);
+    el.remoteVideo.addEventListener('leavepictureinpicture', updatePipButton);
+    el.remoteVideo.addEventListener('webkitpresentationmodechanged', updatePipButton);
     el.remotePhoto.addEventListener('load', () => {
       markServerAwake();
       handleMediaSizeChange();
@@ -502,11 +539,38 @@
     document.addEventListener('mozfullscreenchange', updateFullscreenButton);
     document.addEventListener('MSFullscreenChange', updateFullscreenButton);
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && state.mode === 'receive') {
-        requestWakeLock();
+      if (document.visibilityState === 'visible') {
+        if (state.mode === 'receive' && isStageMediaVisible()) {
+          requestWakeLock();
+        }
+      } else {
+        releaseWakeLock();
+      }
+    });
+    window.addEventListener('online', () => {
+      if (state.mode !== 'home' && !state.wsConnected && !state.wsManualClose) {
+        state.wsReconnectAttempt = 0;
+        connectWebSocket();
+      }
+    });
+    window.addEventListener('offline', () => {
+      if (state.mode === 'receive') {
+        el.receiveStatus.textContent = 'Offline — waiting for network…';
+      } else if (state.mode === 'share') {
+        if (state.paired) showShareActiveMessage('Offline — waiting for network…');
+        else {
+          el.shareStatusCode.textContent = 'Offline — waiting for network…';
+          el.shareStatusCode.hidden = false;
+        }
       }
     });
     document.addEventListener('keydown', handleGlobalKeydown);
+
+    // Drag-and-drop file transfer on both receiver and sharer
+    window.addEventListener('dragenter', handleDragEnter);
+    window.addEventListener('dragover', handleDragOver);
+    window.addEventListener('dragleave', handleDragLeave);
+    window.addEventListener('drop', handleFileDrop);
 
     // Share
     el.btnShareBack.addEventListener('click', () => leaveToHome());
@@ -516,8 +580,11 @@
       hideMessage(el.shareError);
     });
     el.joinForm.addEventListener('submit', handleJoinSubmit);
-    document.querySelectorAll('[data-quality]').forEach((btn) => {
-      btn.addEventListener('click', () => setQualityPreset(btn.getAttribute('data-quality')));
+    document.querySelectorAll('[data-res]').forEach((btn) => {
+      btn.addEventListener('click', () => setResolutionPreset(btn.getAttribute('data-res')));
+    });
+    document.querySelectorAll('[data-fps]').forEach((btn) => {
+      btn.addEventListener('click', () => setFpsPreset(Number(btn.getAttribute('data-fps'))));
     });
     el.btnStartScreen.addEventListener('click', startScreenShare);
     el.btnPickMedia.addEventListener('click', () => {
@@ -610,7 +677,6 @@
     showView('receive', pushUrl);
     resetReceiverUI();
     state.wantsNewRoom = true;
-    requestWakeLock();
     connectWebSocket();
   }
 
@@ -636,12 +702,17 @@
 
   function cleanupAll() {
     stopLocalMedia({ notify: false, cancelAllFiles: true });
+    exitPipIfActive();
     closePeerConnection();
     clearExpiryTimer();
     clearControlsHideTimer();
     clearReceivedMedia();
     clearSavedFiles();
+    resetTransferQueue();
     closeFilesPanel();
+    hideDropOverlay();
+    hideQrCode();
+    releaseWakeLock();
     closeWebSocket(true);
 
     state.roomCode = null;
@@ -650,6 +721,7 @@
     state.codeExpired = false;
     state.paired = false;
     state.pendingJoinCode = null;
+    state.qrPrefillHint = false;
     state.wantsNewRoom = false;
     state.remoteStreamKind = 'idle';
     state.expectedHasAudio = null;
@@ -783,8 +855,31 @@
 
   function scheduleWsReconnect() {
     if (state.wsManualClose || state.mode === 'home' || state.wsReconnectTimer) return;
+    if (state.wsReconnectAttempt >= MAX_WS_RECONNECT_ATTEMPTS) {
+      const msg = 'Connection lost. Check your internet and go Back or reload to try again.';
+      if (state.mode === 'receive') {
+        el.receiveStatus.textContent = msg;
+        if (!isStageMediaVisible()) showMessage(el.receiveAlert, msg);
+      } else if (state.mode === 'share') {
+        if (state.paired) showShareActiveMessage(msg);
+        else {
+          el.shareStatusCode.textContent = msg;
+          el.shareStatusCode.hidden = false;
+        }
+      }
+      return;
+    }
     state.wsReconnectAttempt += 1;
-    const delay = Math.min(8000, 800 * Math.pow(1.6, state.wsReconnectAttempt - 1));
+    const base = Math.min(15000, 1000 * Math.pow(1.7, state.wsReconnectAttempt - 1));
+    const jitter = Math.floor(Math.random() * 400);
+    const delay = Math.round(base + jitter);
+    const statusText = `Reconnecting (attempt ${state.wsReconnectAttempt}/${MAX_WS_RECONNECT_ATTEMPTS})…`;
+    if (state.mode === 'receive' && !isStageMediaVisible()) {
+      el.receiveStatus.textContent = statusText;
+    } else if (state.mode === 'share' && !state.paired) {
+      el.shareStatusCode.textContent = statusText;
+      el.shareStatusCode.hidden = false;
+    }
     state.wsReconnectTimer = setTimeout(() => {
       state.wsReconnectTimer = null;
       connectWebSocket();
@@ -828,7 +923,12 @@
         state.pendingJoinCode = null;
         sendJoin(code);
       } else {
-        el.shareStatusCode.hidden = true;
+        if (state.qrPrefillHint) {
+          el.shareStatusCode.textContent = 'Code loaded from QR — tap Connect.';
+          el.shareStatusCode.hidden = false;
+        } else {
+          el.shareStatusCode.hidden = true;
+        }
         el.btnJoin.disabled = false;
       }
     }
@@ -878,6 +978,20 @@
     }
   }
 
+  function showQrCode(code, token) {
+    if (!code || !token || state.codeExpired || state.paired) {
+      hideQrCode();
+      return;
+    }
+    el.qrImage.src = `/api/qr?code=${encodeURIComponent(code)}&t=${encodeURIComponent(token)}`;
+    el.qrWrap.hidden = false;
+  }
+
+  function hideQrCode() {
+    el.qrWrap.hidden = true;
+    el.qrImage.removeAttribute('src');
+  }
+
   // ===== Room Handlers =====
   function onRoomCreated(msg) {
     if (state.mode !== 'receive') return;
@@ -890,10 +1004,11 @@
     state.codeExpired = false;
     state.paired = false;
 
-    el.receiveInstruction.textContent = `Open ${location.host} on your laptop and enter this code.`;
+    el.receiveInstruction.textContent = `Open ${location.host} on your laptop or scan the QR code.`;
     el.codeDisplay.textContent = formatCode(msg.code);
     el.codeDisplay.classList.remove('code-expired');
     el.codeDisplay.hidden = false;
+    showQrCode(msg.code, msg.receiverToken);
     el.btnNewCode.hidden = true;
     el.btnReceiveKick.hidden = true;
     el.receiveLobbyFileActions.hidden = true;
@@ -909,11 +1024,14 @@
       state.paired = Boolean(msg.hasPeer || msg.peerReconnecting);
       hideLiveAlert();
       if (msg.peerReconnecting) {
+        hideQrCode();
         el.receiveStatus.textContent = 'Other device is reconnecting…';
       } else if (msg.hasPeer) {
+        hideQrCode();
         clearExpiryTimer();
         el.receiveStatus.textContent = 'Connected.';
       } else {
+        showQrCode(state.roomCode, state.roomToken);
         startExpiryCountdown();
       }
     } else if (state.mode === 'share') {
@@ -922,7 +1040,12 @@
       if (msg.peerReconnecting) {
         showShareActiveMessage('Other screen is reconnecting…');
       } else if (state.pc && (state.pc.iceConnectionState === 'disconnected' || state.pc.iceConnectionState === 'failed')) {
+        // Restore screen sharing using existing active tracks without re-prompting
         sendOffer({ iceRestart: true });
+      }
+      const vTrack = state.localStream && state.localStream.getVideoTracks()[0];
+      if (state.shareKind === 'screen' && (!vTrack || vTrack.readyState === 'ended')) {
+        showShareActiveMessage('Screen sharing ended while offline. Click "Choose screen" to start again.');
       }
     }
   }
@@ -949,6 +1072,8 @@
     clearExpiryTimer();
     closePeerConnection();
     clearReceivedMedia();
+    hideQrCode();
+    releaseWakeLock();
     showReceiverLobby();
     el.receiveInstruction.textContent = 'This code expired.';
     el.codeDisplay.classList.add('code-expired');
@@ -961,6 +1086,7 @@
   function requestNewCode() {
     closePeerConnection();
     clearReceivedMedia();
+    hideQrCode();
     state.roomCode = null;
     state.roomToken = null;
     state.codeExpired = false;
@@ -980,12 +1106,15 @@
   function kickSharer() {
     if (state.mode !== 'receive') return;
     sendWs({ type: 'kick-sharer' });
+    failActiveTransfers('Disconnected');
     closePeerConnection();
     clearReceivedMedia();
+    releaseWakeLock();
     state.paired = false;
     showReceiverLobby();
-    el.receiveInstruction.textContent = `Open ${location.host} on your laptop and enter this code.`;
+    el.receiveInstruction.textContent = `Open ${location.host} on your laptop or scan the QR code.`;
     el.codeDisplay.hidden = false;
+    showQrCode(state.roomCode, state.roomToken);
     el.btnReceiveKick.hidden = true;
     el.btnNewCode.hidden = true;
     hideLiveAlert();
@@ -996,6 +1125,7 @@
     clearExpiryTimer();
     closePeerConnection();
     clearReceivedMedia();
+    hideQrCode();
     state.paired = true;
     state.expectedHasAudio = null;
     state.remoteStreamKind = 'idle';
@@ -1075,9 +1205,11 @@
   }
 
   function onPeerDisconnected(msg) {
+    failActiveTransfers('Connection lost');
     if (state.mode === 'receive') {
       closePeerConnection();
       clearReceivedMedia();
+      releaseWakeLock();
       state.paired = false;
       state.remoteStreamKind = 'idle';
       state.expectedHasAudio = null;
@@ -1086,8 +1218,9 @@
         startExpiryCountdown();
       }
       showReceiverLobby();
-      el.receiveInstruction.textContent = `Open ${location.host} on your laptop and enter this code.`;
+      el.receiveInstruction.textContent = `Open ${location.host} on your laptop or scan the QR code.`;
       el.codeDisplay.hidden = false;
+      showQrCode(state.roomCode, state.roomToken);
       el.btnReceiveKick.hidden = true;
       el.btnNewCode.hidden = true;
       showMessage(el.receiveAlert, 'Disconnected. Ready for a new connection.');
@@ -1113,10 +1246,11 @@
   // ===== Receiver UI Helpers =====
   function resetReceiverUI() {
     showReceiverLobby();
-    el.receiveInstruction.textContent = `Open ${location.host} on your laptop and enter this code.`;
+    el.receiveInstruction.textContent = `Open ${location.host} on your laptop or scan the QR code.`;
     el.codeDisplay.textContent = '--- ---';
     el.codeDisplay.classList.remove('code-expired');
     el.codeDisplay.hidden = false;
+    hideQrCode();
     el.receiveStatus.textContent = 'Getting a code…';
     el.btnNewCode.hidden = true;
     el.btnReceiveKick.hidden = true;
@@ -1160,6 +1294,8 @@
     document.documentElement.classList.remove('receiver-streaming');
     document.body.classList.remove('receiver-streaming');
     clearStageViewportStyles();
+    exitPipIfActive();
+    releaseWakeLock();
     el.receiverLobby.hidden = false;
     el.receiveLobbyFileActions.hidden = !state.paired && state.savedFiles.length === 0;
     el.remoteVideo.hidden = true;
@@ -1174,6 +1310,7 @@
     el.photoControls.hidden = true;
     el.receiverStage.classList.remove('cursor-hidden');
     state.tapFullscreenDismissed = false;
+    updatePipButton();
     clearControlsHideTimer();
     updateWakingBanner();
   }
@@ -1191,18 +1328,21 @@
     el.btnStagePlay.hidden = false;
     el.btnStageMute.hidden = false;
     updateStageDownloadButton();
+    updatePipButton();
     applyFitMode();
     applyZoom();
     syncStageViewport();
     markServerAwake();
     updateTapFullscreenPrompt();
     updateReceiverMetaRow();
+    if (document.visibilityState === 'visible') requestWakeLock();
   }
 
   function showReceiverPhotoStage() {
     el.receiverStage.classList.add('is-streaming');
     document.documentElement.classList.add('receiver-streaming');
     document.body.classList.add('receiver-streaming');
+    exitPipIfActive();
     el.receiverLobby.hidden = true;
     el.remoteVideo.hidden = true;
     el.autoplayOverlay.hidden = true;
@@ -1214,6 +1354,7 @@
     el.btnStagePlay.hidden = true;
     el.btnStageMute.hidden = true;
     updateStageDownloadButton();
+    updatePipButton();
     applyFitMode();
     applyZoom();
     syncStageViewport();
@@ -1221,6 +1362,7 @@
     markServerAwake();
     updateTapFullscreenPrompt();
     updateReceiverMetaRow();
+    if (document.visibilityState === 'visible') requestWakeLock();
   }
 
   function isStageMediaVisible() {
@@ -1330,6 +1472,7 @@
   }
 
   function sendJoin(code) {
+    state.qrPrefillHint = false;
     sendWs({ type: 'join-room', code });
   }
 
@@ -1426,7 +1569,10 @@
     };
 
     dc.onclose = () => {
-      if (state.dc === dc) state.dc = null;
+      if (state.dc === dc) {
+        state.dc = null;
+        failActiveTransfers('Connection lost');
+      }
     };
   }
 
@@ -1657,52 +1803,134 @@
     }
   }
 
-  // ===== Quality Presets, Codec Selection & Stats =====
-  function loadSavedQuality() {
+  // ===== Quality Selection (Auto / 480p / 720p / 1080p + 15 / 30 / 60 FPS), Adaptive Bitrate & Codec Selection =====
+  function loadSavedResolution() {
     try {
-      const raw = localStorage.getItem(QUALITY_STORAGE_KEY);
-      if (QUALITY_KEYS.includes(raw)) return raw;
+      const raw = localStorage.getItem(RES_STORAGE_KEY);
+      if (RES_OPTIONS.includes(raw)) return raw;
     } catch {
       // ignore
     }
-    return 'max';
+    return 'auto';
   }
 
-  function saveQuality(key) {
+  function saveResolution(res) {
     try {
-      localStorage.setItem(QUALITY_STORAGE_KEY, key);
+      localStorage.setItem(RES_STORAGE_KEY, res);
     } catch {
       // ignore
     }
+  }
+
+  function loadSavedFps() {
+    try {
+      const raw = Number(localStorage.getItem(FPS_STORAGE_KEY));
+      if (FPS_OPTIONS.includes(raw)) return raw;
+    } catch {
+      // ignore
+    }
+    return 30;
+  }
+
+  function saveFps(fps) {
+    try {
+      localStorage.setItem(FPS_STORAGE_KEY, String(fps));
+    } catch {
+      // ignore
+    }
+  }
+
+  function detectInitialAutoTier() {
+    try {
+      const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      if (conn) {
+        if (conn.saveData || conn.effectiveType === '2g' || conn.effectiveType === 'slow-2g') return 0; // 480p
+        if (conn.effectiveType === '3g') return 1; // 720p
+      }
+    } catch {
+      // ignore
+    }
+    return 2; // Start at 1080p and adapt downward smoothly if network gets congested
   }
 
   function getActiveQuality() {
-    return QUALITY_PRESETS[state.qualityPreset] || QUALITY_PRESETS.max;
+    let tier;
+    if (state.resolutionPreset === 'auto') {
+      tier = QUALITY_TIERS[Math.max(0, Math.min(QUALITY_TIERS.length - 1, state.autoTierIndex))];
+    } else {
+      tier = QUALITY_TIERS.find((t) => t.key === state.resolutionPreset) || QUALITY_TIERS[2];
+    }
+    const fps = FPS_OPTIONS.includes(state.fpsPreset) ? state.fpsPreset : 30;
+    const fpsScale = fps >= 60 ? 1.25 : fps <= 15 ? 0.65 : 1.0;
+    const maxBitrate = Math.round(tier.maxBitrate * fpsScale);
+    const sdpMaxKbps = Math.round(tier.sdpMaxKbps * fpsScale);
+    const sdpStartKbps = Math.round(tier.sdpStartKbps * fpsScale);
+    const desc =
+      state.resolutionPreset === 'auto'
+        ? `Auto (currently ${tier.label}) · ${fps} FPS.`
+        : `${tier.label} · ${fps} FPS.`;
+    return {
+      key: tier.key,
+      label: tier.label,
+      width: tier.width,
+      height: tier.height,
+      fps,
+      maxBitrate,
+      sdpMinKbps: tier.sdpMinKbps,
+      sdpStartKbps,
+      sdpMaxKbps,
+      audioBitrate: tier.audioBitrate,
+      desc,
+    };
   }
 
   function applyQualityButtons() {
     const preset = getActiveQuality();
-    document.querySelectorAll('[data-quality]').forEach((btn) => {
-      const active = btn.getAttribute('data-quality') === state.qualityPreset;
+    document.querySelectorAll('[data-res]').forEach((btn) => {
+      const active = btn.getAttribute('data-res') === state.resolutionPreset;
+      btn.classList.toggle('btn-mode-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    document.querySelectorAll('[data-fps]').forEach((btn) => {
+      const active = Number(btn.getAttribute('data-fps')) === state.fpsPreset;
       btn.classList.toggle('btn-mode-active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
     if (el.pickQualityDesc) el.pickQualityDesc.textContent = preset.desc;
   }
 
-  async function setQualityPreset(key) {
-    if (!QUALITY_KEYS.includes(key)) return;
-    state.qualityPreset = key;
-    saveQuality(key);
+  async function setResolutionPreset(res) {
+    if (!RES_OPTIONS.includes(res)) return;
+    state.resolutionPreset = res;
+    if (res === 'auto') {
+      state.autoTierIndex = detectInitialAutoTier();
+      state.goodStatsStreak = 0;
+    }
+    saveResolution(res);
     applyQualityButtons();
     state.stutterStreak = 0;
     state.isStuttering = false;
     state.lastRxStats = null;
     el.shareStutterHint.hidden = true;
+    await applyActiveQualityToStream({ renegotiate: true });
+  }
 
+  async function setFpsPreset(fps) {
+    if (!FPS_OPTIONS.includes(fps)) return;
+    state.fpsPreset = fps;
+    saveFps(fps);
+    applyQualityButtons();
+    state.stutterStreak = 0;
+    state.isStuttering = false;
+    state.lastRxStats = null;
+    el.shareStutterHint.hidden = true;
+    await applyActiveQualityToStream({ renegotiate: false });
+  }
+
+  async function applyActiveQualityToStream({ renegotiate = false } = {}) {
     const track = state.localStream && state.localStream.getVideoTracks()[0];
+    const preset = getActiveQuality();
     if (track && state.shareKind === 'screen') {
-      const preset = getActiveQuality();
       try {
         await track.applyConstraints({
           width: { ideal: preset.width, max: preset.width },
@@ -1717,34 +1945,20 @@
             frameRate: { ideal: preset.fps },
           });
         } catch {
-          // Proceed with sender bitrate update even if capture refuses constraint change
+          // Proceed with sender bitrate tuning even if browser refuses track constraint update
         }
       }
     }
     if (state.pc && state.mode === 'share' && state.paired && state.shareKind !== 'idle') {
       await applySenderParameters();
-      sendOffer({ iceRestart: false });
+      if (renegotiate) {
+        sendOffer({ iceRestart: false });
+      }
     }
   }
 
-  function getVideoTargetBitrate(track) {
-    const preset = getActiveQuality();
-    if (state.qualityPreset !== 'max') {
-      return preset.maxBitrate1080;
-    }
-    let width = 0;
-    let height = 0;
-    if (track && typeof track.getSettings === 'function') {
-      const s = track.getSettings();
-      width = Number(s.width) || 0;
-      height = Number(s.height) || 0;
-    }
-    if (state.prevStatsSample && state.prevStatsSample.width && state.prevStatsSample.height) {
-      width = Math.max(width, state.prevStatsSample.width);
-      height = Math.max(height, state.prevStatsSample.height);
-    }
-    // 30 Mbps for 4K / above 1080p; 15 Mbps for 1080p and below
-    return width > 1920 || height > 1080 ? preset.maxBitrate4k : preset.maxBitrate1080;
+  function getVideoTargetBitrate() {
+    return getActiveQuality().maxBitrate;
   }
 
   function sendReceiverCodecCaps() {
@@ -1855,7 +2069,7 @@
           { encoding: { maxBitrate } },
         ]);
       } else if (sender.track.kind === 'audio') {
-        await setSenderParamsSafely(sender, [{ encoding: { maxBitrate: TARGET_AUDIO_MAX_BITRATE } }]);
+        await setSenderParamsSafely(sender, [{ encoding: { maxBitrate: preset.audioBitrate } }]);
       }
     }
   }
@@ -1898,7 +2112,7 @@
       if (opusPts.has(pt)) {
         params = upsertFmtp(params, 'stereo', '1');
         params = upsertFmtp(params, 'sprop-stereo', '1');
-        params = upsertFmtp(params, 'maxaveragebitrate', String(TARGET_AUDIO_MAX_BITRATE));
+        params = upsertFmtp(params, 'maxaveragebitrate', String(preset.audioBitrate));
         params = upsertFmtp(params, 'maxplaybackrate', '48000');
         params = upsertFmtp(params, 'cbr', '0');
         params = upsertFmtp(params, 'usedtx', '0');
@@ -2030,8 +2244,8 @@
       const prevHeight = state.prevStatsSample ? state.prevStatsSample.height : 0;
       state.prevStatsSample = { bytes, ts, width, height, dropped, decoded, encoded };
 
-      // Re-apply sender bitrate once real 4K vs 1080p dimensions arrive
-      if (state.mode === 'share' && state.qualityPreset === 'max' && (width !== prevWidth || height !== prevHeight) && width > 0) {
+      // Re-apply sender bitrate once real dimensions arrive
+      if (state.mode === 'share' && (width !== prevWidth || height !== prevHeight) && width > 0) {
         applySenderParameters();
       }
 
@@ -2049,7 +2263,7 @@
 
       if (state.mode === 'receive') {
         const dropRate = framesDelta > 0 ? droppedDelta / (framesDelta + droppedDelta) : 0;
-        const lowFps = fps !== null && fps > 0 && fps < 20;
+        const lowFps = fps !== null && fps > 0 && fps < 12;
         const sampleStutter = (dropRate > 0.05 && droppedDelta >= 3) || lowFps;
         state.stutterStreak = sampleStutter ? state.stutterStreak + 1 : 0;
         state.isStuttering = state.stutterStreak >= 2;
@@ -2058,7 +2272,7 @@
           el.receiverStats.textContent = text;
           el.receiverStats.hidden = false;
         }
-        el.receiverStutterHint.textContent = 'Playback is stuttering — try Standard or Data saver on the sharing device.';
+        el.receiverStutterHint.textContent = 'Playback is stuttering — try 720p, 480p, or lower FPS on the sharing device.';
         el.receiverStutterHint.hidden = !state.isStuttering;
         updateReceiverMetaRow();
 
@@ -2073,15 +2287,38 @@
           videoReport.qualityLimitationReason === 'cpu' ||
           videoReport.qualityLimitationReason === 'bandwidth';
         const rxStutter = Boolean(state.lastRxStats && state.lastRxStats.stuttering);
-        const lowTxFps = encoderLimited && fps !== null && fps > 0 && fps < 22;
-        state.stutterStreak = rxStutter || lowTxFps ? state.stutterStreak + 1 : 0;
+        const targetFps = getActiveQuality().fps;
+        const lowTxFps = encoderLimited && fps !== null && fps > 0 && fps < Math.min(12, targetFps * 0.65);
+        const stressed = rxStutter || lowTxFps;
+        state.stutterStreak = stressed ? state.stutterStreak + 1 : 0;
         state.isStuttering = rxStutter || state.stutterStreak >= 2;
+
+        // Adaptive Auto stepping (hysteresis: 2 stressed samples -> step down; 6 clean -> step up)
+        if (state.resolutionPreset === 'auto' && state.shareKind === 'screen') {
+          if (stressed && state.stutterStreak >= 2 && state.autoTierIndex > 0) {
+            state.autoTierIndex -= 1;
+            state.stutterStreak = 0;
+            state.goodStatsStreak = 0;
+            applyQualityButtons();
+            applyActiveQualityToStream({ renegotiate: false });
+          } else if (!stressed && !encoderLimited) {
+            state.goodStatsStreak += 1;
+            if (state.goodStatsStreak >= 6 && state.autoTierIndex < QUALITY_TIERS.length - 1) {
+              state.autoTierIndex += 1;
+              state.goodStatsStreak = 0;
+              applyQualityButtons();
+              applyActiveQualityToStream({ renegotiate: false });
+            }
+          } else {
+            state.goodStatsStreak = 0;
+          }
+        }
 
         if (text) {
           el.shareStats.textContent = text;
           el.shareStats.hidden = false;
         }
-        el.shareStutterHint.hidden = !state.isStuttering || state.qualityPreset === 'saver';
+        el.shareStutterHint.hidden = !state.isStuttering || (state.resolutionPreset === '480p' && state.fpsPreset === 15);
       }
     } catch {
       // Ignore transient stats errors
@@ -2150,9 +2387,6 @@
       height: { ideal: preset.height, max: preset.height },
       frameRate: { ideal: preset.fps, max: preset.fps },
     };
-    if (state.qualityPreset === 'max') {
-      videoPrimary.resizeMode = 'none';
-    }
     try {
       return await navigator.mediaDevices.getDisplayMedia({
         video: videoPrimary,
@@ -2238,6 +2472,7 @@
   }
 
   function openFilesPanel() {
+    renderTransferQueue();
     renderFilesList();
     hideMessage(el.filesPanelAlert);
     el.filesPanel.hidden = false;
@@ -2281,11 +2516,253 @@
       if (f.url) URL.revokeObjectURL(f.url);
     }
     state.savedFiles = [];
+    state.transferHistory = [];
     state.receivedPhotos = [];
     state.currentPhotoIndex = -1;
     state.receivedVideoUrl = null;
     updateFilesButtons();
+    renderTransferQueue();
     renderFilesList();
+  }
+
+  function resetTransferQueue() {
+    if (state.activeTransferCancel) {
+      state.activeTransferCancel();
+      state.activeTransferCancel = null;
+    }
+    state.transferQueue = [];
+    state.transferHistory = [];
+    state.incomingFile = null;
+    state.sendingFile = false;
+    state.queueProcessing = false;
+    hideTransferProgress();
+    renderTransferQueue();
+  }
+
+  function failActiveTransfers(reason) {
+    if (state.activeTransferCancel) {
+      state.activeTransferCancel(reason);
+    }
+    if (state.incomingFile) {
+      recordTransferHistory({
+        id: state.incomingFile.id,
+        name: state.incomingFile.name,
+        size: state.incomingFile.size,
+        status: `Failed — ${reason}`,
+      });
+      state.incomingFile.chunks = [];
+      state.incomingFile = null;
+      el.receiveTransferBox.hidden = true;
+      hideTransferProgress();
+    }
+    for (const item of state.transferQueue) {
+      if (item.status === 'queued' || item.status === 'sending') {
+        item.status = 'failed';
+        item.error = reason;
+        recordTransferHistory({
+          id: item.id,
+          name: item.name,
+          size: item.size,
+          status: `Failed — ${reason}`,
+        });
+      }
+    }
+    state.transferQueue = [];
+    updateFilesButtons();
+    renderTransferQueue();
+    renderFilesList();
+  }
+
+  function recordTransferHistory(entry) {
+    if (entry && entry.id) {
+      const existing = state.transferHistory.findIndex((h) => h.id === entry.id);
+      if (existing >= 0) {
+        state.transferHistory[existing] = entry;
+        return;
+      }
+    }
+    state.transferHistory.unshift(entry);
+    if (state.transferHistory.length > 12) {
+      state.transferHistory.length = 12;
+    }
+  }
+
+  function formatSpeed(bytesPerSec) {
+    if (!bytesPerSec || !isFinite(bytesPerSec) || bytesPerSec <= 0) return '—';
+    if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+    return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
+  }
+
+  function formatEta(remainingBytes, bytesPerSec) {
+    if (!bytesPerSec || !isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+    const secs = Math.max(0, Math.ceil(remainingBytes / bytesPerSec));
+    if (secs < 60) return `${secs}s left`;
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return `${mins}m ${rem}s left`;
+  }
+
+  function computeTransferMetrics(item, currentBytes) {
+    const now = Date.now();
+    const elapsedSec = Math.max(0.05, (now - item.startedAt) / 1000);
+    const instantWindow = item.lastSampleAt ? Math.max(0.05, (now - item.lastSampleAt) / 1000) : elapsedSec;
+    const instantDelta = currentBytes - (item.lastSampleBytes || 0);
+    const instantRate = instantDelta >= 0 ? instantDelta / instantWindow : 0;
+    const avgRate = currentBytes / elapsedSec;
+    const smoothed = item.speedBps > 0 ? item.speedBps * 0.65 + instantRate * 0.35 : avgRate;
+    item.speedBps = smoothed > 0 ? smoothed : avgRate;
+    item.lastSampleAt = now;
+    item.lastSampleBytes = currentBytes;
+    const remaining = Math.max(0, item.size - currentBytes);
+    const pct = item.size > 0 ? Math.min(100, Math.round((currentBytes / item.size) * 100)) : 100;
+    return {
+      pct,
+      speedText: formatSpeed(item.speedBps),
+      etaText: remaining > 0 ? formatEta(remaining, item.speedBps) : 'finishing…',
+    };
+  }
+
+  function cancelTransferById(id) {
+    // Active inbound transfer
+    if (state.incomingFile && state.incomingFile.id === id) {
+      sendDataChannelJson({ type: 'file-cancel-request', id });
+      recordTransferHistory({
+        id: state.incomingFile.id,
+        name: state.incomingFile.name,
+        size: state.incomingFile.size,
+        status: 'Cancelled',
+      });
+      state.incomingFile.chunks = [];
+      state.incomingFile = null;
+      el.receiveTransferBox.hidden = true;
+      hideTransferProgress();
+      updateFilesButtons();
+      renderTransferQueue();
+      renderFilesList();
+      return;
+    }
+    // Active or queued outbound transfer
+    const item = state.transferQueue.find((q) => q.id === id);
+    if (!item) return;
+    if (item.status === 'sending' && item.cancelFn) {
+      item.cancelFn('Cancelled');
+    } else if (item.status === 'queued') {
+      item.status = 'cancelled';
+      recordTransferHistory({ id: item.id, name: item.name, size: item.size, status: 'Cancelled' });
+      state.transferQueue = state.transferQueue.filter((q) => q.id !== id);
+    }
+    updateFilesButtons();
+    renderTransferQueue();
+  }
+
+  function renderTransferQueue() {
+    const list = el.transferQueueList;
+    list.textContent = '';
+    const rows = [];
+
+    if (state.incomingFile) {
+      const f = state.incomingFile;
+      const pct = f.size > 0 ? Math.min(100, Math.round((f.received / f.size) * 100)) : 100;
+      const speedText = f.speedText || formatSpeed(f.speedBps);
+      const etaText = f.etaText || '';
+      rows.push({
+        id: f.id,
+        name: f.name,
+        statusLine: `Receiving ${pct}% · ${formatBytes(f.received)} / ${formatBytes(f.size)} · ${speedText}${etaText ? ' · ' + etaText : ''}`,
+        pct,
+        cancellable: true,
+      });
+    }
+
+    for (const item of state.transferQueue) {
+      if (item.status === 'sending') {
+        const pct = item.size > 0 ? Math.min(100, Math.round((item.sent / item.size) * 100)) : 100;
+        const speedText = item.speedText || formatSpeed(item.speedBps);
+        const etaText = item.etaText || '';
+        rows.push({
+          id: item.id,
+          name: item.name,
+          statusLine: `Sending ${pct}% · ${formatBytes(item.sent)} / ${formatBytes(item.size)} · ${speedText}${etaText ? ' · ' + etaText : ''}`,
+          pct,
+          cancellable: true,
+        });
+      } else if (item.status === 'queued') {
+        rows.push({
+          id: item.id,
+          name: item.name,
+          statusLine: `Queued · ${formatBytes(item.size)}`,
+          pct: 0,
+          cancellable: true,
+        });
+      }
+    }
+
+    for (const h of state.transferHistory) {
+      rows.push({
+        id: h.id,
+        name: h.name,
+        statusLine: `${h.status} · ${formatBytes(h.size)}`,
+        pct: null,
+        cancellable: false,
+      });
+    }
+
+    if (rows.length === 0) {
+      list.hidden = true;
+      return;
+    }
+    list.hidden = false;
+    el.filesEmpty.hidden = true;
+
+    for (const r of rows) {
+      const li = document.createElement('li');
+      li.className = 'transfer-row';
+
+      const top = document.createElement('div');
+      top.className = 'transfer-row-top';
+
+      const meta = document.createElement('div');
+      meta.className = 'file-meta';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'file-name';
+      nameEl.textContent = r.name;
+
+      const detailEl = document.createElement('span');
+      detailEl.className = 'file-detail';
+      detailEl.textContent = r.statusLine;
+
+      meta.appendChild(nameEl);
+      meta.appendChild(detailEl);
+      top.appendChild(meta);
+
+      if (r.cancellable) {
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'btn btn-danger btn-cancel-sm';
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.addEventListener('click', () => cancelTransferById(r.id));
+        top.appendChild(cancelBtn);
+      }
+
+      li.appendChild(top);
+
+      if (r.pct !== null) {
+        const track = document.createElement('div');
+        track.className = 'progress-track';
+        track.setAttribute('role', 'progressbar');
+        track.setAttribute('aria-valuemin', '0');
+        track.setAttribute('aria-valuemax', '100');
+        track.setAttribute('aria-valuenow', String(r.pct));
+        const fill = document.createElement('div');
+        fill.className = 'progress-fill';
+        fill.style.width = `${r.pct}%`;
+        track.appendChild(fill);
+        li.appendChild(track);
+      }
+
+      list.appendChild(li);
+    }
   }
 
   function updateStageDownloadButton() {
@@ -2311,18 +2788,21 @@
   }
 
   function updateFilesButtons() {
-    const count = state.savedFiles.length;
-    const label = count > 0 ? `Files (${count})` : 'Files';
+    const completed = state.savedFiles.length;
+    const active = state.transferQueue.length + (state.incomingFile ? 1 : 0);
+    const label = active > 0
+      ? `Files (${completed} · ${active} active)`
+      : (completed > 0 ? `Files (${completed})` : 'Files');
     el.btnStageFiles.textContent = label;
     el.btnReceiveLobbyFiles.textContent = label;
-    el.btnReceiveLobbyFiles.hidden = count === 0;
+    el.btnReceiveLobbyFiles.hidden = completed === 0 && active === 0;
     el.btnSharePickFiles.textContent = label;
-    el.btnSharePickFiles.hidden = count === 0;
+    el.btnSharePickFiles.hidden = completed === 0 && active === 0;
     el.btnShareLiveFiles.textContent = label;
-    el.btnShareLiveFiles.hidden = count === 0;
-    el.btnPanelClearFiles.hidden = count === 0;
+    el.btnShareLiveFiles.hidden = completed === 0 && active === 0;
+    el.btnPanelClearFiles.hidden = completed === 0 && state.transferHistory.length === 0;
     if (state.mode === 'receive') {
-      el.receiveLobbyFileActions.hidden = !state.paired && count === 0;
+      el.receiveLobbyFileActions.hidden = !state.paired && completed === 0 && active === 0;
     }
     updateStageDownloadButton();
   }
@@ -2335,8 +2815,9 @@
   function renderFilesList() {
     const list = el.filesList;
     list.textContent = '';
+    const hasQueueOrHistory = state.incomingFile || state.transferQueue.length > 0 || state.transferHistory.length > 0;
     if (state.savedFiles.length === 0) {
-      el.filesEmpty.hidden = Boolean(state.incomingFile);
+      el.filesEmpty.hidden = Boolean(hasQueueOrHistory);
       list.hidden = true;
       return;
     }
@@ -2387,48 +2868,176 @@
   }
 
   async function sendAnyFiles(files) {
-    if (state.sendingFile) {
-      showMessage(el.filesPanelAlert, 'Wait for the current file transfer to finish.');
-      openFilesPanel();
-      return;
-    }
-    const ready = await waitForDataChannel(12000);
-    if (!ready) {
-      const msg = 'Still connecting. Wait a moment and try again.';
-      if (!el.filesPanel.hidden) showMessage(el.filesPanelAlert, msg);
-      else if (state.mode === 'share') showShareActiveMessage(msg);
-      else showMessage(el.receiveAlert, msg);
+    if (!files || files.length === 0) return;
+    if (!state.paired) {
+      const msg = 'Connect to a screen first, then send files.';
+      if (state.mode === 'share') showMessage(el.shareError, msg);
+      else if (state.mode === 'receive') showMessage(el.receiveAlert, msg);
       return;
     }
 
     openFilesPanel();
     hideMessage(el.filesPanelAlert);
 
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
+    const rejected = [];
+    for (const file of files) {
+      if (state.transferQueue.length >= MAX_QUEUE_ITEMS) {
+        rejected.push(`${file.name} (queue limit of ${MAX_QUEUE_ITEMS} reached)`);
+        continue;
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        rejected.push(`${file.name} (exceeds ${formatBytes(MAX_FILE_BYTES)} limit)`);
+        continue;
+      }
       if (file.size > LARGE_VIDEO_BYTES) {
         showMessage(
           el.filesPanelAlert,
-          `${file.name} is ${formatBytes(file.size)}. Very large files may exceed memory on a phone or TV.`
+          `${file.name} is ${formatBytes(file.size)}. Very large files may use lots of memory on a phone or TV.`
         );
       }
-      const prefix = files.length > 1 ? `Sending (${i + 1}/${files.length}) ${file.name}` : `Sending ${file.name}`;
-      const ok = await sendFileChunks(file, 'file', (pct) => {
-        showTransferProgress(pct, `${prefix}… ${pct}%`);
-      });
-      if (!ok) {
-        hideTransferProgress();
-        return;
-      }
-      addSavedFile({
+      state.transferQueue.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        kind: 'file',
         name: file.name || 'file',
         size: file.size,
         mimeType: file.type || guessMimeType(file.name, 'file'),
-        url: null,
-        direction: 'sent',
+        status: 'queued',
+        sent: 0,
+        speedBps: 0,
+        speedText: '—',
+        etaText: '',
+        startedAt: 0,
+        lastSampleAt: 0,
+        lastSampleBytes: 0,
+        lastUiUpdate: 0,
+        cancelFn: null,
+        error: '',
       });
     }
-    hideTransferProgress();
+
+    if (rejected.length > 0) {
+      showMessage(el.filesPanelAlert, `Skipped: ${rejected.join(', ')}`);
+    }
+
+    updateFilesButtons();
+    renderTransferQueue();
+    renderFilesList();
+    processTransferQueue();
+  }
+
+  async function processTransferQueue() {
+    if (state.queueProcessing) return;
+    state.queueProcessing = true;
+    try {
+      while (state.transferQueue.length > 0) {
+        const item = state.transferQueue[0];
+        if (item.status !== 'queued') {
+          state.transferQueue.shift();
+          continue;
+        }
+        const ready = await waitForDataChannel(12000);
+        if (!ready) {
+          failActiveTransfers('Connection not ready');
+          break;
+        }
+        item.status = 'sending';
+        item.startedAt = Date.now();
+        item.lastSampleAt = item.startedAt;
+        item.lastSampleBytes = 0;
+        updateFilesButtons();
+        renderTransferQueue();
+
+        const ok = await sendFileChunks(item.file, item.kind, (pct, sentBytes) => {
+          item.sent = sentBytes;
+          const now = Date.now();
+          if (pct === 100 || now - item.lastUiUpdate >= PROGRESS_THROTTLE_MS) {
+            item.lastUiUpdate = now;
+            const metrics = computeTransferMetrics(item, sentBytes);
+            item.speedText = metrics.speedText;
+            item.etaText = metrics.etaText;
+            renderTransferQueue();
+            showTransferProgress(
+              pct,
+              `Sending ${item.name} · ${pct}% · ${metrics.speedText}${metrics.etaText ? ' · ' + metrics.etaText : ''}`
+            );
+          }
+        }, item);
+
+        state.transferQueue = state.transferQueue.filter((q) => q.id !== item.id);
+        if (ok) {
+          addSavedFile({
+            id: item.id,
+            name: item.name,
+            size: item.size,
+            mimeType: item.mimeType,
+            url: null,
+            direction: 'sent',
+          });
+        } else {
+          const reason = item.status === 'cancelled' ? 'Cancelled' : (item.error ? `Failed — ${item.error}` : 'Cancelled');
+          recordTransferHistory({ id: item.id, name: item.name, size: item.size, status: reason });
+        }
+        hideTransferProgress();
+        updateFilesButtons();
+        renderTransferQueue();
+        renderFilesList();
+      }
+    } finally {
+      state.queueProcessing = false;
+      hideTransferProgress();
+      updateFilesButtons();
+      renderTransferQueue();
+    }
+  }
+
+  // ===== Drag-and-Drop File Transfer =====
+  function hasDraggedFiles(e) {
+    const types = e.dataTransfer && e.dataTransfer.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  }
+
+  function handleDragEnter(e) {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    state.dragDepth += 1;
+    el.dropOverlay.hidden = false;
+  }
+
+  function handleDragOver(e) {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = state.paired ? 'copy' : 'none';
+  }
+
+  function handleDragLeave(e) {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    state.dragDepth = Math.max(0, state.dragDepth - 1);
+    if (state.dragDepth === 0) {
+      el.dropOverlay.hidden = true;
+    }
+  }
+
+  function handleFileDrop(e) {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    hideDropOverlay();
+    const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+    if (files.length === 0) return;
+    if (!state.paired) {
+      const msg = 'Connect to a screen first, then drop files to send.';
+      if (state.mode === 'share') showMessage(el.shareError, msg);
+      else if (state.mode === 'receive') showMessage(el.receiveAlert, msg);
+      return;
+    }
+    sendAnyFiles(files);
+  }
+
+  function hideDropOverlay() {
+    state.dragDepth = 0;
+    el.dropOverlay.hidden = true;
   }
 
   async function shareLocalVideoFile(file) {
@@ -2649,47 +3258,78 @@
     });
   }
 
-  async function sendFileChunks(file, kind, onProgress) {
+  async function sendFileChunks(file, kind, onProgress, queueItem = null) {
     const dc = state.dc;
     if (!dc || dc.readyState !== 'open') {
-      showMessage(el.shareLiveAlert, 'Connection lost before sending finished.');
+      if (queueItem) {
+        queueItem.status = 'failed';
+        queueItem.error = 'Connection lost';
+      } else {
+        showMessage(el.shareLiveAlert, 'Connection lost before sending finished.');
+      }
       return false;
     }
 
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const id = (queueItem && queueItem.id) || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let cancelled = false;
+    let cancelReason = 'Cancelled';
     state.sendingFile = true;
+    state.activeTransferId = id;
     state.activeTransferKind = kind;
-    state.activeTransferCancel = () => {
+    const cancelFn = (reason = 'Cancelled') => {
+      if (cancelled) return;
       cancelled = true;
+      cancelReason = reason;
+      if (queueItem) {
+        queueItem.status = reason === 'Cancelled' ? 'cancelled' : 'failed';
+        if (reason !== 'Cancelled') queueItem.error = reason;
+      }
       sendDataChannelJson({ type: 'file-cancel', id });
     };
+    state.activeTransferCancel = cancelFn;
+    if (queueItem) queueItem.cancelFn = cancelFn;
 
     const defaultName = kind === 'image' ? 'photo' : kind === 'video' ? 'video' : 'file';
     sendDataChannelJson({
       type: 'file-start',
       id,
       kind,
-      name: file.name || defaultName,
-      mimeType: file.type || guessMimeType(file.name, kind),
+      name: String(file.name || defaultName).slice(0, 240),
+      mimeType: String(file.type || guessMimeType(file.name, kind)).slice(0, 120),
       size: file.size,
     });
 
     try {
       let offset = 0;
       while (offset < file.size) {
-        if (cancelled || !state.dc || state.dc.readyState !== 'open') return false;
+        if (cancelled) return false;
+        if (!state.dc || state.dc.readyState !== 'open') {
+          if (queueItem) {
+            queueItem.status = 'failed';
+            queueItem.error = 'Connection lost';
+          }
+          sendDataChannelJson({ type: 'file-cancel', id });
+          return false;
+        }
         if (dc.bufferedAmount > DC_HIGH_WATERMARK) {
           await waitForDrain(dc);
-          if (cancelled || dc.readyState !== 'open') return false;
+          if (cancelled) return false;
+          if (dc.readyState !== 'open') {
+            if (queueItem) {
+              queueItem.status = 'failed';
+              queueItem.error = 'Connection lost';
+            }
+            return false;
+          }
         }
         const buf = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer();
         dc.send(buf);
         offset += buf.byteLength;
         const pct = file.size > 0 ? Math.min(100, Math.round((offset / file.size) * 100)) : 100;
-        onProgress(pct);
+        onProgress(pct, offset);
       }
-      sendDataChannelJson({ type: 'file-end', id });
+      if (cancelled) return false;
+      sendDataChannelJson({ type: 'file-end', id, size: file.size });
       if (kind !== 'file') {
         addSavedFile({
           id,
@@ -2703,15 +3343,23 @@
       return true;
     } catch {
       if (!cancelled) {
-        const msg = 'Could not finish sending. Please try again.';
-        if (!el.filesPanel.hidden) showMessage(el.filesPanelAlert, msg);
-        else showMessage(el.shareLiveAlert, msg);
+        if (queueItem) {
+          queueItem.status = 'failed';
+          queueItem.error = cancelReason === 'Cancelled' ? 'Transfer failed' : cancelReason;
+        } else {
+          const msg = 'Could not finish sending. Please try again.';
+          if (!el.filesPanel.hidden) showMessage(el.filesPanelAlert, msg);
+          else showMessage(el.shareLiveAlert, msg);
+        }
       }
+      sendDataChannelJson({ type: 'file-cancel', id });
       return false;
     } finally {
       state.sendingFile = false;
       state.activeTransferCancel = null;
+      state.activeTransferId = null;
       state.activeTransferKind = null;
+      if (queueItem) queueItem.cancelFn = null;
     }
   }
 
@@ -3042,17 +3690,48 @@
       return;
     }
 
+    if (msg.type === 'file-cancel-request') {
+      const item = state.transferQueue.find((q) => q.id === msg.id);
+      if (item && item.cancelFn) {
+        item.cancelFn('Cancelled');
+      } else if (state.activeTransferCancel && state.activeTransferId === msg.id) {
+        state.activeTransferCancel('Cancelled');
+      }
+      return;
+    }
+
     if (msg.type === 'file-start') {
-      const defaultName = msg.kind === 'image' ? 'photo' : msg.kind === 'video' ? 'video' : 'file';
-      const defaultMime = msg.kind === 'image' ? 'image/jpeg' : msg.kind === 'video' ? 'video/mp4' : 'application/octet-stream';
+      const allowedKinds = new Set(['image', 'video', 'file']);
+      const kind = allowedKinds.has(msg.kind) ? msg.kind : 'file';
+      const id = typeof msg.id === 'string' && msg.id.length > 0 && msg.id.length <= 80 ? msg.id : '';
+      const size = Number(msg.size);
+      if (!id || !Number.isInteger(size) || size < 0 || size > MAX_FILE_BYTES) {
+        if (id) sendDataChannelJson({ type: 'file-cancel-request', id });
+        return;
+      }
+      if (state.incomingFile) {
+        // Reject overlapping inbound transfer cleanly without corrupting current file
+        sendDataChannelJson({ type: 'file-cancel-request', id });
+        return;
+      }
+      const defaultName = kind === 'image' ? 'photo' : kind === 'video' ? 'video' : 'file';
+      const defaultMime = kind === 'image' ? 'image/jpeg' : kind === 'video' ? 'video/mp4' : 'application/octet-stream';
+      const now = Date.now();
       state.incomingFile = {
-        id: msg.id,
-        kind: msg.kind || 'file',
-        name: msg.name || defaultName,
-        mimeType: msg.mimeType || defaultMime,
-        size: Number(msg.size) || 0,
+        id,
+        kind,
+        name: typeof msg.name === 'string' && msg.name.trim() ? msg.name.trim().slice(0, 240) : defaultName,
+        mimeType: typeof msg.mimeType === 'string' && msg.mimeType.trim() ? msg.mimeType.trim().slice(0, 120) : defaultMime,
+        size,
         received: 0,
         chunks: [],
+        startedAt: now,
+        lastSampleAt: now,
+        lastSampleBytes: 0,
+        lastUiUpdate: 0,
+        speedBps: 0,
+        speedText: '—',
+        etaText: '',
       };
       const label = `Receiving ${state.incomingFile.name}… 0%`;
       if (state.mode === 'receive') {
@@ -3061,6 +3740,8 @@
         el.receiveTransferLabel.textContent = label;
       }
       showTransferProgress(0, label);
+      updateFilesButtons();
+      renderTransferQueue();
       if (state.incomingFile.kind === 'file') {
         openFilesPanel();
       }
@@ -3069,9 +3750,18 @@
 
     if (msg.type === 'file-cancel') {
       if (state.incomingFile && state.incomingFile.id === msg.id) {
+        recordTransferHistory({
+          id: state.incomingFile.id,
+          name: state.incomingFile.name,
+          size: state.incomingFile.size,
+          status: 'Cancelled by sender',
+        });
+        state.incomingFile.chunks = [];
         state.incomingFile = null;
         el.receiveTransferBox.hidden = true;
         hideTransferProgress();
+        updateFilesButtons();
+        renderTransferQueue();
         renderFilesList();
       }
       return;
@@ -3084,16 +3774,34 @@
       el.receiveTransferBox.hidden = true;
       hideTransferProgress();
 
+      // Strictly prevent incomplete or corrupted files from appearing as received
+      const expectedEndSize = typeof msg.size === 'number' ? msg.size : f.size;
+      if (f.received !== f.size || f.received !== expectedEndSize) {
+        f.chunks = [];
+        recordTransferHistory({
+          id: f.id,
+          name: f.name,
+          size: f.size,
+          status: `Failed — incomplete (${formatBytes(f.received)} / ${formatBytes(f.size)})`,
+        });
+        updateFilesButtons();
+        renderTransferQueue();
+        renderFilesList();
+        return;
+      }
+
       const blob = new Blob(f.chunks, { type: f.mimeType || 'application/octet-stream' });
+      f.chunks = []; // Release chunk references right away
       const url = URL.createObjectURL(blob);
       addSavedFile({
         id: f.id,
         name: f.name,
-        size: f.size || blob.size,
+        size: f.size,
         mimeType: f.mimeType,
         url,
         direction: 'received',
       });
+      renderTransferQueue();
 
       if (state.mode === 'receive' && f.kind === 'image') {
         state.receivedPhotos.push({ url, name: f.name });
@@ -3116,7 +3824,6 @@
         attemptAutoplay(true);
         wakeReceiverControls();
       } else {
-        // Any generic file (PDF, ZIP, docs, audio, etc.): open the Files panel on BOTH receiver and sender so the Download button is immediately visible
         openFilesPanel();
       }
     }
@@ -3125,16 +3832,41 @@
   function handleDataChannelBinary(data) {
     const f = state.incomingFile;
     if (!f) return;
-    const chunk = data instanceof ArrayBuffer ? data : data.buffer || data;
-    f.chunks.push(chunk);
-    f.received += chunk.byteLength || chunk.size || 0;
-    const pct = f.size > 0 ? Math.min(100, Math.round((f.received / f.size) * 100)) : 100;
-    const label = `Receiving ${f.name}… ${pct}%`;
-    if (state.mode === 'receive') {
-      updateProgress(el.receiveProgressBar, el.receiveProgressFill, pct);
-      el.receiveTransferLabel.textContent = label;
+    const chunk = data instanceof ArrayBuffer
+      ? data
+      : ArrayBuffer.isView(data)
+        ? data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength)
+        : data;
+    const chunkLen = chunk.byteLength || chunk.size || 0;
+    // Guard against unexpectedly oversized payload exceeding declared metadata
+    if (f.received + chunkLen > f.size || f.received + chunkLen > MAX_FILE_BYTES) {
+      sendDataChannelJson({ type: 'file-cancel-request', id: f.id });
+      recordTransferHistory({ id: f.id, name: f.name, size: f.size, status: 'Failed — size mismatch' });
+      f.chunks = [];
+      state.incomingFile = null;
+      el.receiveTransferBox.hidden = true;
+      hideTransferProgress();
+      updateFilesButtons();
+      renderTransferQueue();
+      renderFilesList();
+      return;
     }
-    showTransferProgress(pct, label);
+    f.chunks.push(chunk);
+    f.received += chunkLen;
+    const now = Date.now();
+    if (f.received === f.size || now - f.lastUiUpdate >= PROGRESS_THROTTLE_MS) {
+      f.lastUiUpdate = now;
+      const metrics = computeTransferMetrics(f, f.received);
+      f.speedText = metrics.speedText;
+      f.etaText = metrics.etaText;
+      const label = `Receiving ${f.name} · ${metrics.pct}% · ${metrics.speedText}${metrics.etaText ? ' · ' + metrics.etaText : ''}`;
+      if (state.mode === 'receive') {
+        updateProgress(el.receiveProgressBar, el.receiveProgressFill, metrics.pct);
+        el.receiveTransferLabel.textContent = label;
+      }
+      showTransferProgress(metrics.pct, label);
+      renderTransferQueue();
+    }
   }
 
   function updatePhotoControls() {
@@ -3416,8 +4148,67 @@
     syncStageViewport();
   }
 
+  function isPipSupported() {
+    if (typeof document === 'undefined' || !el.remoteVideo) return false;
+    const standard = Boolean(
+      document.pictureInPictureEnabled &&
+      typeof el.remoteVideo.requestPictureInPicture === 'function'
+    );
+    const webkit = typeof el.remoteVideo.webkitSetPresentationMode === 'function';
+    return standard || webkit;
+  }
+
+  function isPipActive() {
+    if (document.pictureInPictureElement && document.pictureInPictureElement === el.remoteVideo) {
+      return true;
+    }
+    return el.remoteVideo.webkitPresentationMode === 'picture-in-picture';
+  }
+
+  function updatePipButton() {
+    const show = isPipSupported() && isShowingVideo();
+    el.btnStagePip.hidden = !show;
+    if (show) {
+      el.btnStagePip.textContent = isPipActive() ? 'Exit PiP' : 'PiP';
+    }
+  }
+
+  async function togglePictureInPicture() {
+    if (!isPipSupported() || !isShowingVideo()) return;
+    try {
+      if (isPipActive()) {
+        await exitPipIfActive();
+      } else if (document.pictureInPictureEnabled && typeof el.remoteVideo.requestPictureInPicture === 'function') {
+        await el.remoteVideo.requestPictureInPicture();
+      } else if (typeof el.remoteVideo.webkitSetPresentationMode === 'function') {
+        el.remoteVideo.webkitSetPresentationMode('picture-in-picture');
+      }
+    } catch {
+      showLiveAlert('Picture-in-Picture is not available right now.');
+    }
+    updatePipButton();
+    wakeReceiverControls();
+  }
+
+  async function exitPipIfActive() {
+    try {
+      if (document.pictureInPictureElement === el.remoteVideo && typeof document.exitPictureInPicture === 'function') {
+        await document.exitPictureInPicture();
+      } else if (
+        el.remoteVideo &&
+        el.remoteVideo.webkitPresentationMode === 'picture-in-picture' &&
+        typeof el.remoteVideo.webkitSetPresentationMode === 'function'
+      ) {
+        el.remoteVideo.webkitSetPresentationMode('inline');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   async function requestWakeLock() {
     if (!('wakeLock' in navigator) || typeof navigator.wakeLock.request !== 'function') return;
+    if (state.mode !== 'receive' || !isStageMediaVisible() || document.visibilityState !== 'visible') return;
     try {
       if (state.wakeLock) return;
       state.wakeLock = await navigator.wakeLock.request('screen');

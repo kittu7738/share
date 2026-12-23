@@ -359,3 +359,99 @@ test('supports TURN static credentials and HMAC secret and HTTPS redirect in pro
   const anonTurnCfg = await (await fetch(`${prodBase}/api/config`)).json();
   assert.equal(anonTurnCfg.hasTurn, false);
 });
+
+test('QR code endpoint requires receiverToken, hides token from SVG, and invalidates on expiry', async () => {
+  const receiver = await openWs();
+  receiver.sendJson({ type: 'create-room' });
+  const { code, receiverToken } = await receiver.nextMessage();
+
+  // Valid token returns SVG with no-store and join URL without secret token
+  const okRes = await fetch(`${baseUrl}/api/qr?code=${code}&t=${receiverToken}`);
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get('cache-control'), 'no-store');
+  assert.match(okRes.headers.get('content-type'), /image\/svg\+xml/);
+  const svg = await okRes.text();
+  assert.match(svg, /^<svg[\s\S]*<\/svg>\s*$/);
+  assert.ok(!svg.includes(receiverToken), 'QR SVG must not leak receiverToken');
+
+  // Missing or wrong token returns 404 (prevents room enumeration)
+  assert.equal((await fetch(`${baseUrl}/api/qr?code=${code}`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/api/qr?code=${code}&t=wrongtoken`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/api/qr?code=000000&t=${receiverToken}`)).status, 404);
+
+  // Malicious Host header rejected
+  const badHost = await rawGet(instance.server.address().port, `/api/qr?code=${code}&t=${receiverToken}`, {
+    Host: 'evil.com/phish?x=1',
+  });
+  assert.equal(badHost.status, 400);
+
+  // Leaving invalidates QR code immediately
+  receiver.sendJson({ type: 'leave' });
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal((await fetch(`${baseUrl}/api/qr?code=${code}&t=${receiverToken}`)).status, 404);
+
+  await closeWs(receiver);
+});
+
+test('rejects malformed or oversized ICE candidate signals', async () => {
+  const receiver = await openWs();
+  const sharer = await openWs();
+
+  receiver.sendJson({ type: 'create-room' });
+  const { code } = await receiver.nextMessage();
+  sharer.sendJson({ type: 'join-room', code });
+  await sharer.nextMessage();
+  await receiver.nextMessage();
+
+  // Oversized candidate string
+  sharer.sendJson({
+    type: 'signal',
+    signal: { candidate: { candidate: 'a'.repeat(3000), sdpMid: '0', sdpMLineIndex: 0 } },
+  });
+  const err1 = await sharer.nextMessage();
+  assert.equal(err1.type, 'error');
+
+  // Invalid sdpMLineIndex
+  sharer.sendJson({
+    type: 'signal',
+    signal: { candidate: { candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 9999 typ host', sdpMid: '0', sdpMLineIndex: 99 } },
+  });
+  const err2 = await sharer.nextMessage();
+  assert.equal(err2.type, 'error');
+
+  // Valid candidate passes through
+  sharer.sendJson({
+    type: 'signal',
+    signal: { candidate: { candidate: 'candidate:1 1 udp 2122260223 127.0.0.1 9999 typ host', sdpMid: '0', sdpMLineIndex: 0 } },
+  });
+  const relayed = await receiver.nextMessage();
+  assert.equal(relayed.type, 'signal');
+  assert.equal(relayed.from, 'sharer');
+
+  await closeWs(sharer);
+  await closeWs(receiver);
+});
+
+test('unexpected receiver disconnect enters grace window and notifies sharer', async () => {
+  const receiver = await openWs();
+  const sharer = await openWs();
+
+  receiver.sendJson({ type: 'create-room' });
+  const { code } = await receiver.nextMessage();
+  sharer.sendJson({ type: 'join-room', code });
+  await sharer.nextMessage();
+  await receiver.nextMessage();
+
+  // Abrupt close without leave
+  await closeWs(receiver);
+  const reconnecting = await sharer.nextMessage();
+  assert.equal(reconnecting.type, 'peer-reconnecting');
+  assert.equal(reconnecting.role, 'receiver');
+
+  // Wait past RECONNECT_GRACE_MS (2000ms in test config)
+  const disconnected = await sharer.nextMessage(3500);
+  assert.equal(disconnected.type, 'peer-disconnected');
+  assert.equal(disconnected.reason, 'timeout');
+
+  await closeWs(sharer);
+});

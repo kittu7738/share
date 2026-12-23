@@ -272,7 +272,39 @@ button {
   color: #fee2e2;
 }
 
-/* Code display & input */
+/* Code display, QR code & input */
+.pair-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+}
+
+.qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.45rem;
+  background: #fff;
+  color: #111317;
+  padding: 0.65rem;
+  border-radius: 14px;
+  border: 3px solid var(--border);
+}
+
+.qr-image {
+  display: block;
+  width: clamp(148px, 18vw, 200px);
+  height: clamp(148px, 18vw, 200px);
+}
+
+.qr-caption {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #111317;
+}
+
 .code-display {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -752,6 +784,61 @@ body.receiver-streaming::-webkit-scrollbar,
   min-height: 48px;
   padding: 0.6rem 1.2rem;
   font-size: 1.05rem;
+}
+
+.transfer-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: 12px;
+  padding: 0.85rem 1rem;
+}
+
+.transfer-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
+.btn-cancel-sm {
+  min-height: 40px;
+  padding: 0.4rem 0.9rem;
+  font-size: 0.95rem;
+}
+
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(17, 19, 23, 0.92);
+  padding: 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.drop-overlay-inner {
+  width: 100%;
+  height: 100%;
+  border: 4px dashed var(--accent);
+  border-radius: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 1.5rem;
+}
+
+.drop-overlay-text {
+  margin: 0;
+  font-size: clamp(1.75rem, 4vw, 2.75rem);
+  font-weight: 800;
+  color: var(--accent);
 }
 
 @media (max-width: 720px) {

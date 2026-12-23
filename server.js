@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const http = require('http');
 const path = require('path');
 const express = require('express');
+const QRCode = require('qrcode');
 const { WebSocketServer, WebSocket } = require('ws');
 
 function createApp(overrides = {}) {
@@ -105,6 +106,55 @@ function createApp(overrides = {}) {
       maxWrongAttempts: MAX_WRONG_ATTEMPTS,
       reconnectGraceSeconds: Math.round(RECONNECT_GRACE_MS / 1000),
     });
+  });
+
+  // Authenticated QR SVG endpoint: requires the room's receiverToken to prevent code enumeration.
+  // The QR payload itself encodes ONLY the public join link (never the secret token).
+  app.get('/api/qr', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    const code = normalizeCode(req.query.code);
+    const token = typeof req.query.t === 'string' ? req.query.t : '';
+    if (!code || !token) {
+      return res.status(404).json({ error: 'QR code not available' });
+    }
+
+    const room = rooms.get(code);
+    if (!room || (!room.receiver && !room.receiverGraceTimer)) {
+      return res.status(404).json({ error: 'QR code not available' });
+    }
+    if (!safeTokenEqual(room.receiverToken, token)) {
+      return res.status(404).json({ error: 'QR code not available' });
+    }
+    if (!room.sharer && !room.sharerGraceTimer && room.expiresAt && Date.now() >= room.expiresAt) {
+      destroyRoom(code, 'expired');
+      return res.status(410).json({ error: 'Code expired' });
+    }
+
+    const host = sanitizeHostHeader(req.headers.host);
+    if (!host) {
+      return res.status(400).json({ error: 'Invalid host header' });
+    }
+    const proto = isHttpsRequest(req) ? 'https' : 'http';
+    const joinUrl = `${proto}://${host}/?mode=share&code=${code}`;
+
+    try {
+      const svg = await QRCode.toString(joinUrl, {
+        type: 'svg',
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 260,
+        color: {
+          dark: '#111317',
+          light: '#ffffff',
+        },
+      });
+      res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+      res.send(svg);
+    } catch {
+      res.status(500).json({ error: 'Could not generate QR code' });
+    }
   });
 
   const publicDir = path.join(__dirname, 'public');
@@ -807,6 +857,7 @@ function createApp(overrides = {}) {
       clearRoomTimers(room);
     }
     rooms.clear();
+    failedAttempts.clear();
     wss.close();
   });
 
@@ -844,12 +895,40 @@ function isValidSignal(signal) {
     return typeof signal.sdp === 'string' && signal.sdp.length > 0 && signal.sdp.length <= 50000;
   }
   if (signal.candidate && typeof signal.candidate === 'object') {
-    return typeof signal.candidate.candidate === 'string';
+    if (typeof signal.candidate.candidate !== 'string' || signal.candidate.candidate.length > 2048) {
+      return false;
+    }
+    if (
+      signal.candidate.sdpMid !== undefined &&
+      signal.candidate.sdpMid !== null &&
+      (typeof signal.candidate.sdpMid !== 'string' || signal.candidate.sdpMid.length > 128)
+    ) {
+      return false;
+    }
+    if (
+      signal.candidate.sdpMLineIndex !== undefined &&
+      signal.candidate.sdpMLineIndex !== null &&
+      (typeof signal.candidate.sdpMLineIndex !== 'number' || !Number.isInteger(signal.candidate.sdpMLineIndex) || signal.candidate.sdpMLineIndex < 0 || signal.candidate.sdpMLineIndex > 64)
+    ) {
+      return false;
+    }
+    return true;
   }
   if (signal.candidate === null) {
     return true;
   }
   return false;
+}
+
+function sanitizeHostHeader(hostHeader) {
+  if (typeof hostHeader !== 'string') return null;
+  const trimmed = hostHeader.trim();
+  if (!trimmed || trimmed.length > 255) return null;
+  // Allow hostnames, IPv4, bracketed IPv6, and optional :port — reject path/query/scheme injection
+  if (!/^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(:\d{1,5})?$/.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
 }
 
 function sanitizeStreamMeta(raw) {

@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark">
   <title>ScreenBeam</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body>
   <div id="app" class="app">
@@ -48,7 +48,13 @@
             <p id="receive-instruction" class="instruction">
               Open this website on your laptop and enter this code.
             </p>
-            <div id="code-display" class="code-display" aria-live="polite">--- ---</div>
+            <div class="pair-row">
+              <div id="code-display" class="code-display" aria-live="polite">--- ---</div>
+              <div id="qr-wrap" class="qr-wrap" hidden>
+                <img id="qr-image" class="qr-image" alt="Scan to connect and share" width="200" height="200">
+                <span class="qr-caption">Scan with phone</span>
+              </div>
+            </div>
             <p id="receive-status" class="status-line" role="status" aria-live="polite">Getting a code…</p>
             <p id="receive-alert" class="message-box" role="alert" hidden></p>
 
@@ -114,6 +120,7 @@
               <button id="btn-zoom-in" class="btn btn-secondary btn-zoom" type="button" aria-label="Zoom in">+</button>
             </div>
             <button id="btn-stage-fullscreen" class="btn btn-primary btn-stage-fs" type="button">Full screen</button>
+            <button id="btn-stage-pip" class="btn btn-secondary" type="button" hidden>PiP</button>
             <a id="btn-stage-download" class="btn btn-secondary btn-download" href="#" download="" hidden>Download</a>
             <button id="btn-stage-files" class="btn btn-secondary" type="button">Files</button>
             <button id="btn-stage-stop" class="btn btn-danger" type="button">Stop</button>
@@ -159,12 +166,18 @@
           </p>
           <p id="share-pick-alert" class="message-box message-error" role="alert" hidden></p>
 
-          <div id="pick-quality-group" class="quality-group" role="group" aria-label="Quality">
-            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-quality="max" aria-pressed="true">Maximum quality</button>
-            <button class="btn btn-secondary btn-quality" type="button" data-quality="standard" aria-pressed="false">Standard</button>
-            <button class="btn btn-secondary btn-quality" type="button" data-quality="saver" aria-pressed="false">Data saver</button>
+          <div id="pick-quality-group" class="quality-group" role="group" aria-label="Resolution">
+            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-res="auto" aria-pressed="true">Auto</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-res="480p" aria-pressed="false">480p</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-res="720p" aria-pressed="false">720p</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-res="1080p" aria-pressed="false">1080p</button>
           </div>
-          <p id="pick-quality-desc" class="hint-line">Native up to 4K, ideally 60 fps.</p>
+          <div id="pick-fps-group" class="quality-group fps-group" role="group" aria-label="Frame rate">
+            <button class="btn btn-secondary btn-quality" type="button" data-fps="15" aria-pressed="false">15 FPS</button>
+            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-fps="30" aria-pressed="true">30 FPS</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-fps="60" aria-pressed="false">60 FPS</button>
+          </div>
+          <p id="pick-quality-desc" class="hint-line">Auto adjusts to your network, 30 FPS.</p>
 
           <button id="btn-start-screen" class="btn btn-primary btn-large btn-full" type="button">
             Choose screen
@@ -192,15 +205,21 @@
           <video id="local-preview" class="preview-media" muted playsinline autoplay hidden></video>
           <img id="local-photo-preview" class="preview-media" alt="Selected photo" hidden>
 
-          <div id="share-quality-group" class="quality-group" role="group" aria-label="Quality">
-            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-quality="max" aria-pressed="true">Maximum quality</button>
-            <button class="btn btn-secondary btn-quality" type="button" data-quality="standard" aria-pressed="false">Standard</button>
-            <button class="btn btn-secondary btn-quality" type="button" data-quality="saver" aria-pressed="false">Data saver</button>
+          <div id="share-quality-group" class="quality-group" role="group" aria-label="Resolution">
+            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-res="auto" aria-pressed="true">Auto</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-res="480p" aria-pressed="false">480p</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-res="720p" aria-pressed="false">720p</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-res="1080p" aria-pressed="false">1080p</button>
+          </div>
+          <div id="share-fps-group" class="quality-group fps-group" role="group" aria-label="Frame rate">
+            <button class="btn btn-secondary btn-quality" type="button" data-fps="15" aria-pressed="false">15 FPS</button>
+            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-fps="30" aria-pressed="true">30 FPS</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-fps="60" aria-pressed="false">60 FPS</button>
           </div>
 
           <p id="share-stats" class="stats-text" hidden></p>
           <p id="share-stutter-hint" class="status-line warn-text" role="status" aria-live="polite" hidden>
-            Playback is stuttering — try Standard or Data saver.
+            Playback is stuttering — try 720p, 480p, or lower FPS.
           </p>
 
           <div id="local-video-controls" class="video-controls" hidden>
@@ -251,13 +270,22 @@
           </div>
         </div>
 
-        <p id="files-empty" class="status-line">No files yet. Click "Send file" to send any file to the other device.</p>
+        <ul id="transfer-queue-list" class="files-list" aria-label="Active and queued transfers" hidden></ul>
+
+        <p id="files-empty" class="status-line">No completed files yet. Click "Send file" or drag and drop files here.</p>
         <ul id="files-list" class="files-list" hidden></ul>
+      </div>
+    </div>
+
+    <!-- Clean drag-and-drop indicator -->
+    <div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
+      <div class="drop-overlay-inner">
+        <p class="drop-overlay-text">Drop files to send</p>
       </div>
     </div>
 
   </div>
 
-  <script src="/app.js?v=6" defer></script>
+  <script src="/app.js?v=7" defer></script>
 </body>
 </html>

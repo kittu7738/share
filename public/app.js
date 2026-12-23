@@ -2229,7 +2229,7 @@
       if (evicted) {
         const photoIdx = state.receivedPhotos.findIndex((p) => p.url === evicted.url);
         if (photoIdx >= 0) state.receivedPhotos.splice(photoIdx, 1);
-        URL.revokeObjectURL(evicted.url);
+        if (evicted.url) URL.revokeObjectURL(evicted.url);
       }
     }
     updateFilesButtons();
@@ -2239,7 +2239,7 @@
 
   function clearSavedFiles() {
     for (const f of state.savedFiles) {
-      URL.revokeObjectURL(f.url);
+      if (f.url) URL.revokeObjectURL(f.url);
     }
     state.savedFiles = [];
     state.receivedPhotos = [];
@@ -2324,14 +2324,15 @@
       meta.appendChild(nameEl);
       meta.appendChild(detailEl);
 
-      const link = document.createElement('a');
-      link.className = 'btn btn-primary btn-download';
-      link.href = f.url;
-      link.download = sanitizeDownloadName(f.name);
-      link.textContent = 'Download';
-
       li.appendChild(meta);
-      li.appendChild(link);
+      if (f.direction === 'received' && f.url) {
+        const link = document.createElement('a');
+        link.className = 'btn btn-primary btn-download';
+        link.href = f.url;
+        link.download = sanitizeDownloadName(f.name);
+        link.textContent = 'Download';
+        li.appendChild(link);
+      }
       list.appendChild(li);
     }
   }
@@ -2384,7 +2385,7 @@
         name: file.name || 'file',
         size: file.size,
         mimeType: file.type || guessMimeType(file.name, 'file'),
-        url: URL.createObjectURL(file),
+        url: null,
         direction: 'sent',
       });
     }
@@ -2655,7 +2656,7 @@
           name: file.name || defaultName,
           size: file.size,
           mimeType: file.type || guessMimeType(file.name, kind),
-          url: URL.createObjectURL(file),
+          url: null,
           direction: 'sent',
         });
       }

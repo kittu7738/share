@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#111317">
+  <meta name="color-scheme" content="dark">
+  <title>ScreenBeam</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div id="app" class="app">
+
+    <div id="insecure-banner" class="banner" role="alert" hidden>
+      Screen sharing needs HTTPS when deployed online (or localhost for testing).
+    </div>
+
+    <div id="waking-banner" class="banner banner-warn" role="status" aria-live="polite" hidden>
+      Server is starting, please wait
+    </div>
+
+    <!-- HOME: only two large buttons -->
+    <main id="view-home" class="view view-home">
+      <div class="home-actions">
+        <button id="btn-choose-share" class="btn btn-primary btn-home" type="button">
+          Share my screen
+        </button>
+        <button id="btn-choose-receive" class="btn btn-secondary btn-home" type="button">
+          Receive on this screen
+        </button>
+      </div>
+    </main>
+
+    <!-- RECEIVE -->
+    <section id="view-receive" class="view view-receive" aria-label="Receive on this screen" hidden>
+      <div id="receiver-stage" class="receiver-stage">
+        <video id="remote-video" class="stage-media" playsinline autoplay hidden></video>
+        <img id="remote-photo" class="stage-media" alt="Shared photo" hidden>
+
+        <!-- Waiting / Code / Expired / Receiving file -->
+        <div id="receiver-lobby" class="step-screen">
+          <div class="top-row">
+            <button id="btn-receive-back" class="btn btn-text" type="button">Back</button>
+          </div>
+
+          <div class="step-body">
+            <p id="receive-instruction" class="instruction">
+              Open this website on your laptop and enter this code.
+            </p>
+            <div id="code-display" class="code-display" aria-live="polite">--- ---</div>
+            <p id="receive-status" class="status-line" role="status" aria-live="polite">Getting a code…</p>
+            <p id="receive-alert" class="message-box" role="alert" hidden></p>
+
+            <div id="receive-transfer-box" class="transfer-box" hidden>
+              <p id="receive-transfer-label" class="status-line">Receiving file…</p>
+              <div id="receive-progress-bar" class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="receive-progress-fill" class="progress-fill"></div>
+              </div>
+            </div>
+
+            <button id="btn-new-code" class="btn btn-primary btn-large" type="button" hidden>
+              Get a new code
+            </button>
+            <button id="btn-receive-kick" class="btn btn-danger btn-large" type="button" hidden>
+              Disconnect
+            </button>
+          </div>
+        </div>
+
+        <!-- Warning when stream has no audio -->
+        <div id="receiver-no-audio" class="stage-notice" role="status" aria-live="polite" hidden>
+          No audio captured — video only.
+        </div>
+
+        <!-- Connection interruption notice -->
+        <div id="receiver-live-alert" class="stage-notice stage-notice-plain" role="status" aria-live="polite" hidden></div>
+
+        <!-- Autoplay / Unmute button -->
+        <div id="autoplay-overlay" class="autoplay-overlay" hidden>
+          <button id="btn-overlay-play" class="btn btn-primary btn-giant" type="button">
+            Play with sound
+          </button>
+        </div>
+
+        <!-- Multiple photo navigation -->
+        <div id="photo-controls" class="photo-controls" hidden>
+          <button id="btn-photo-prev" class="btn btn-secondary" type="button" hidden>Previous</button>
+          <span id="photo-label" class="photo-label"></span>
+          <button id="btn-photo-next" class="btn btn-secondary" type="button" hidden>Next</button>
+        </div>
+
+        <!-- Simple playback controls -->
+        <div id="receiver-controls" class="receiver-controls" hidden>
+          <button id="btn-stage-play" class="btn btn-secondary" type="button">Pause</button>
+          <button id="btn-stage-mute" class="btn btn-secondary" type="button">Mute</button>
+          <button id="btn-stage-fullscreen" class="btn btn-primary" type="button">Fullscreen</button>
+          <button id="btn-stage-stop" class="btn btn-danger" type="button">Stop</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SHARE -->
+    <main id="view-share" class="view view-share" aria-label="Share my screen" hidden>
+      <div class="step-screen">
+        <div class="top-row">
+          <button id="btn-share-back" class="btn btn-text" type="button">Back</button>
+        </div>
+
+        <!-- Step 1: Enter 6-digit code -->
+        <section id="share-step-code" class="step-body">
+          <p class="instruction">Enter the 6-digit code shown on the other screen.</p>
+          <form id="join-form" class="single-form" novalidate>
+            <label for="code-input" class="visually-hidden">6-digit code</label>
+            <input
+              id="code-input"
+              class="code-input"
+              type="text"
+              inputmode="numeric"
+              autocomplete="one-time-code"
+              maxlength="12"
+              placeholder="000 000"
+              spellcheck="false"
+            >
+            <button id="btn-join" class="btn btn-primary btn-large btn-full" type="submit">
+              Connect
+            </button>
+          </form>
+          <p id="share-status-code" class="status-line" role="status" aria-live="polite" hidden></p>
+          <p id="share-error" class="message-box message-error" role="alert" hidden></p>
+        </section>
+
+        <!-- Step 2: Pick screen (or photos/videos on unsupported mobile browsers) -->
+        <section id="share-step-pick" class="step-body" hidden>
+          <p id="share-pick-instruction" class="instruction">
+            Connected. Pick the screen you want to share.
+          </p>
+          <p id="share-pick-alert" class="message-box message-error" role="alert" hidden></p>
+
+          <button id="btn-start-screen" class="btn btn-primary btn-large btn-full" type="button">
+            Choose screen
+          </button>
+
+          <p id="audio-tip" class="hint-line">
+            For sound, check "Share audio" (on Mac, share a browser tab).
+          </p>
+
+          <button id="btn-pick-media" class="btn btn-text" type="button">
+            Send a photo or video instead
+          </button>
+          <input id="media-file-input" type="file" accept="image/*,video/*" multiple hidden>
+        </section>
+
+        <!-- Step 3: Sharing -->
+        <section id="share-step-live" class="step-body" hidden>
+          <p id="share-live-heading" class="instruction">Sharing your screen.</p>
+          <p id="share-audio-note" class="status-line" role="status" aria-live="polite"></p>
+          <p id="share-live-alert" class="message-box message-error" role="alert" hidden></p>
+
+          <video id="local-preview" class="preview-media" muted playsinline autoplay hidden></video>
+          <img id="local-photo-preview" class="preview-media" alt="Selected photo" hidden>
+
+          <div id="local-video-controls" class="video-controls" hidden>
+            <button id="btn-local-play" class="btn btn-secondary" type="button">Pause</button>
+            <input id="local-seek" class="seek-slider" type="range" min="0" max="100" value="0" step="0.1" aria-label="Seek video">
+            <span id="local-time" class="time-label">0:00 / 0:00</span>
+          </div>
+
+          <div id="share-transfer-box" class="transfer-box" hidden>
+            <p id="share-transfer-label" class="status-line">Sending…</p>
+            <div id="share-progress-bar" class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="share-progress-fill" class="progress-fill"></div>
+            </div>
+          </div>
+
+          <button id="btn-stop-sharing" class="btn btn-danger btn-large btn-full" type="button">
+            Stop sharing
+          </button>
+        </section>
+      </div>
+    </main>
+
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

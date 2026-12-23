@@ -14,7 +14,11 @@
   const MAX_ICE_RESTARTS = 4;
   const MAX_RECEIVED_PHOTOS = 25;
   const LARGE_VIDEO_BYTES = 200 * 1024 * 1024;
-  const CONTROLS_IDLE_MS = 3200;
+  const CONTROLS_IDLE_MS = 3000;
+  const ZOOM_STORAGE_KEY = 'screenbeam_zoom_percent';
+  const ZOOM_MIN = 75;
+  const ZOOM_MAX = 115;
+  const ZOOM_STEP = 5;
 
   // ===== Environment / Capabilities =====
   const ua = navigator.userAgent || '';
@@ -76,6 +80,10 @@
     receiverControls: $('receiver-controls'),
     btnStagePlay: $('btn-stage-play'),
     btnStageMute: $('btn-stage-mute'),
+    btnStageFit: $('btn-stage-fit'),
+    btnZoomOut: $('btn-zoom-out'),
+    btnZoomReset: $('btn-zoom-reset'),
+    btnZoomIn: $('btn-zoom-in'),
     btnStageFullscreen: $('btn-stage-fullscreen'),
     btnStageStop: $('btn-stage-stop'),
 
@@ -176,6 +184,9 @@
     currentPhotoIndex: -1,
     incomingFile: null,
     controlsHideTimer: null,
+    fitMode: 'contain', // 'contain' | 'cover'
+    zoomPercent: loadSavedZoom(),
+    orientationTimer: null,
     wakeLock: null,
   };
 
@@ -188,6 +199,7 @@
     }
 
     configureDeviceCapabilities();
+    applyZoom();
     bindEvents();
     loadConfig();
 
@@ -286,15 +298,25 @@
     el.btnOverlayPlay.addEventListener('click', handleOverlayPlay);
     el.btnStagePlay.addEventListener('click', toggleReceiverPlay);
     el.btnStageMute.addEventListener('click', toggleReceiverMute);
+    el.btnStageFit.addEventListener('click', toggleFitMode);
+    el.btnZoomOut.addEventListener('click', () => changeZoom(-ZOOM_STEP));
+    el.btnZoomIn.addEventListener('click', () => changeZoom(ZOOM_STEP));
+    el.btnZoomReset.addEventListener('click', () => setZoom(100));
     el.btnStageFullscreen.addEventListener('click', toggleFullscreen);
     el.btnStageStop.addEventListener('click', kickSharer);
     el.btnPhotoPrev.addEventListener('click', () => stepPhoto(-1));
     el.btnPhotoNext.addEventListener('click', () => stepPhoto(1));
+    el.remoteVideo.addEventListener('dblclick', toggleFullscreen);
+    el.remotePhoto.addEventListener('dblclick', toggleFullscreen);
+    el.remoteVideo.addEventListener('resize', handleMediaSizeChange);
+    el.remoteVideo.addEventListener('loadedmetadata', handleMediaSizeChange);
+    el.remotePhoto.addEventListener('load', handleMediaSizeChange);
 
-    ['mousemove', 'mousedown', 'touchstart', 'pointermove'].forEach((evt) => {
+    ['mousemove', 'mousedown', 'touchstart', 'pointermove', 'click'].forEach((evt) => {
       el.receiverStage.addEventListener(evt, wakeReceiverControls, { passive: true });
     });
     el.receiverControls.addEventListener('focusin', wakeReceiverControls);
+    el.photoControls.addEventListener('focusin', wakeReceiverControls);
 
     el.remoteVideo.addEventListener('play', updateReceiverButtons);
     el.remoteVideo.addEventListener('pause', updateReceiverButtons);
@@ -305,8 +327,16 @@
       }
     });
 
+    window.addEventListener('resize', handleViewportChange, { passive: true });
+    window.addEventListener('orientationchange', handleOrientationChange, { passive: true });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', handleViewportChange, { passive: true });
+      window.visualViewport.addEventListener('scroll', handleViewportChange, { passive: true });
+    }
     document.addEventListener('fullscreenchange', updateFullscreenButton);
     document.addEventListener('webkitfullscreenchange', updateFullscreenButton);
+    document.addEventListener('mozfullscreenchange', updateFullscreenButton);
+    document.addEventListener('MSFullscreenChange', updateFullscreenButton);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && state.mode === 'receive') {
         requestWakeLock();
@@ -924,6 +954,8 @@
     hideLiveAlert();
     el.autoplayOverlay.hidden = true;
     el.photoControls.hidden = true;
+    state.fitMode = 'contain';
+    applyFitMode();
   }
 
   function startExpiryCountdown() {
@@ -952,6 +984,10 @@
   }
 
   function showReceiverLobby() {
+    el.receiverStage.classList.remove('is-streaming');
+    document.documentElement.classList.remove('receiver-streaming');
+    document.body.classList.remove('receiver-streaming');
+    clearStageViewportStyles();
     el.receiverLobby.hidden = false;
     el.remoteVideo.hidden = true;
     el.remotePhoto.hidden = true;
@@ -964,6 +1000,9 @@
   }
 
   function showReceiverVideoStage() {
+    el.receiverStage.classList.add('is-streaming');
+    document.documentElement.classList.add('receiver-streaming');
+    document.body.classList.add('receiver-streaming');
     el.receiverLobby.hidden = true;
     el.remotePhoto.hidden = true;
     el.photoControls.hidden = true;
@@ -971,10 +1010,16 @@
     el.receiverControls.hidden = false;
     el.btnStagePlay.hidden = false;
     el.btnStageMute.hidden = false;
+    applyFitMode();
+    applyZoom();
+    syncStageViewport();
     wakeReceiverControls();
   }
 
   function showReceiverPhotoStage() {
+    el.receiverStage.classList.add('is-streaming');
+    document.documentElement.classList.add('receiver-streaming');
+    document.body.classList.add('receiver-streaming');
     el.receiverLobby.hidden = true;
     el.remoteVideo.hidden = true;
     el.autoplayOverlay.hidden = true;
@@ -983,6 +1028,9 @@
     el.receiverControls.hidden = false;
     el.btnStagePlay.hidden = true;
     el.btnStageMute.hidden = true;
+    applyFitMode();
+    applyZoom();
+    syncStageViewport();
     updatePhotoControls();
     wakeReceiverControls();
   }
@@ -1019,6 +1067,8 @@
     el.receiverNoAudio.hidden = true;
     el.autoplayOverlay.hidden = true;
     el.photoControls.hidden = true;
+    state.fitMode = 'contain';
+    applyFitMode();
   }
 
   function showLiveAlert(text) {
@@ -2271,10 +2321,126 @@
     updatePhotoControls();
   }
 
+  // ===== Fit / Fill Toggle, Viewport Auto-Fit & Saved TV Zoom =====
+  function loadSavedZoom() {
+    try {
+      const raw = Number(localStorage.getItem(ZOOM_STORAGE_KEY));
+      if (Number.isFinite(raw) && raw >= ZOOM_MIN && raw <= ZOOM_MAX) {
+        return Math.round(raw / ZOOM_STEP) * ZOOM_STEP;
+      }
+    } catch {
+      // Ignore storage errors on restricted TV/private browsers
+    }
+    return 100;
+  }
+
+  function saveZoom(pct) {
+    try {
+      localStorage.setItem(ZOOM_STORAGE_KEY, String(pct));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function changeZoom(delta) {
+    setZoom(state.zoomPercent + delta);
+  }
+
+  function setZoom(next) {
+    const clamped = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(next / ZOOM_STEP) * ZOOM_STEP));
+    state.zoomPercent = clamped;
+    saveZoom(clamped);
+    applyZoom();
+    wakeReceiverControls();
+  }
+
+  function applyZoom() {
+    const pct = state.zoomPercent;
+    const transform = pct === 100 ? '' : `scale(${(pct / 100).toFixed(2)})`;
+    el.remoteVideo.style.transform = transform;
+    el.remotePhoto.style.transform = transform;
+    el.btnZoomReset.textContent = `Zoom ${pct}%`;
+    el.btnZoomOut.disabled = pct <= ZOOM_MIN;
+    el.btnZoomIn.disabled = pct >= ZOOM_MAX;
+  }
+
+  function handleViewportChange() {
+    if (!el.receiverStage.classList.contains('is-streaming')) return;
+    syncStageViewport();
+  }
+
+  function handleOrientationChange() {
+    handleViewportChange();
+    if (state.orientationTimer) clearTimeout(state.orientationTimer);
+    // Mobile and TV browsers often update viewport size slightly after orientationchange fires
+    state.orientationTimer = setTimeout(() => {
+      state.orientationTimer = null;
+      handleViewportChange();
+    }, 150);
+  }
+
+  function handleMediaSizeChange() {
+    if (!el.receiverStage.classList.contains('is-streaming')) return;
+    applyFitMode();
+    applyZoom();
+    syncStageViewport();
+  }
+
+  function syncStageViewport() {
+    if (!el.receiverStage.classList.contains('is-streaming')) {
+      clearStageViewportStyles();
+      return;
+    }
+    if (getFullscreenElement()) {
+      // Let native fullscreen rules own dimensions without stale viewport offsets
+      clearStageViewportStyles();
+      return;
+    }
+    const vv = window.visualViewport;
+    const width = Math.round(vv ? vv.width : window.innerWidth);
+    const height = Math.round(vv ? vv.height : window.innerHeight);
+    const left = Math.round(vv ? vv.offsetLeft : 0);
+    const top = Math.round(vv ? vv.offsetTop : 0);
+    if (width > 0 && height > 0) {
+      el.receiverStage.style.width = `${width}px`;
+      el.receiverStage.style.height = `${height}px`;
+      el.receiverStage.style.left = `${left}px`;
+      el.receiverStage.style.top = `${top}px`;
+    }
+  }
+
+  function clearStageViewportStyles() {
+    el.receiverStage.style.width = '';
+    el.receiverStage.style.height = '';
+    el.receiverStage.style.left = '';
+    el.receiverStage.style.top = '';
+  }
+
+  function toggleFitMode() {
+    state.fitMode = state.fitMode === 'cover' ? 'contain' : 'cover';
+    applyFitMode();
+    wakeReceiverControls();
+  }
+
+  function applyFitMode() {
+    const isCover = state.fitMode === 'cover';
+    el.remoteVideo.classList.toggle('fit-cover', isCover);
+    el.remotePhoto.classList.toggle('fit-cover', isCover);
+    el.btnStageFit.textContent = isCover ? 'Fill' : 'Fit';
+    el.btnStageFit.setAttribute('aria-pressed', String(isCover));
+    el.btnStageFit.setAttribute(
+      'aria-label',
+      isCover ? 'Fill — click to fit without cropping' : 'Fit — click to fill screen'
+    );
+  }
+
   // ===== Controls Auto-Hide (instant, no animation) =====
   function wakeReceiverControls() {
     if (!isStageMediaVisible()) return;
     el.receiverControls.hidden = false;
+    if (state.remoteStreamKind === 'photo' && state.receivedPhotos.length > 1) {
+      el.photoControls.hidden = false;
+    }
     el.receiverStage.classList.remove('cursor-hidden');
     clearControlsHideTimer();
 
@@ -2285,6 +2451,7 @@
       if (isStageMediaVisible() && el.autoplayOverlay.hidden) {
         if (!isShowingVideo() || !el.remoteVideo.paused) {
           el.receiverControls.hidden = true;
+          el.photoControls.hidden = true;
           el.receiverStage.classList.add('cursor-hidden');
         }
       }
@@ -2299,9 +2466,18 @@
   }
 
   // ===== Fullscreen & Wake Lock =====
+  function getFullscreenElement() {
+    return (
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.mozFullScreenElement ||
+      document.msFullscreenElement ||
+      null
+    );
+  }
+
   function toggleFullscreen() {
-    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-    if (fsEl) {
+    if (getFullscreenElement()) {
       exitFullscreenIfActive();
       return;
     }
@@ -2326,15 +2502,19 @@
   }
 
   function exitFullscreenIfActive() {
-    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
-    if (!fsEl) return;
-    const exit = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen;
+    if (!getFullscreenElement()) return;
+    const exit =
+      document.exitFullscreen ||
+      document.webkitExitFullscreen ||
+      document.mozCancelFullScreen ||
+      document.msExitFullscreen;
     if (exit) Promise.resolve(exit.call(document)).catch(() => {});
   }
 
   function updateFullscreenButton() {
-    const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-    el.btnStageFullscreen.textContent = isFs ? 'Exit fullscreen' : 'Fullscreen';
+    const isFs = Boolean(getFullscreenElement());
+    el.btnStageFullscreen.textContent = isFs ? 'Exit full screen' : 'Full screen';
+    syncStageViewport();
   }
 
   async function requestWakeLock() {

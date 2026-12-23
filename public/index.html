@@ -94,7 +94,13 @@
         <div id="receiver-controls" class="receiver-controls" hidden>
           <button id="btn-stage-play" class="btn btn-secondary" type="button">Pause</button>
           <button id="btn-stage-mute" class="btn btn-secondary" type="button">Mute</button>
-          <button id="btn-stage-fullscreen" class="btn btn-primary" type="button">Fullscreen</button>
+          <button id="btn-stage-fit" class="btn btn-secondary" type="button" aria-pressed="false" aria-label="Fit — click to fill screen">Fit</button>
+          <div class="zoom-control" role="group" aria-label="Screen zoom">
+            <button id="btn-zoom-out" class="btn btn-secondary btn-zoom" type="button" aria-label="Zoom out">&minus;</button>
+            <button id="btn-zoom-reset" class="btn btn-secondary btn-zoom-label" type="button" aria-label="Reset zoom to 100%">Zoom 100%</button>
+            <button id="btn-zoom-in" class="btn btn-secondary btn-zoom" type="button" aria-label="Zoom in">+</button>
+          </div>
+          <button id="btn-stage-fullscreen" class="btn btn-primary btn-large btn-stage-fs" type="button">Full screen</button>
           <button id="btn-stage-stop" class="btn btn-danger" type="button">Stop</button>
         </div>
       </div>

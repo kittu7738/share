@@ -111,8 +111,13 @@ function createApp(overrides = {}) {
   app.use(
     express.static(publicDir, {
       extensions: ['html'],
-      maxAge: IS_PROD ? '1h' : 0,
+      maxAge: 0,
       etag: true,
+      setHeaders: (res, filePath) => {
+        if (/\.(html|js|css)$/i.test(filePath)) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
     })
   );
 
@@ -121,6 +126,7 @@ function createApp(overrides = {}) {
     if (req.path.startsWith('/api/') || req.path === '/ws') {
       return next();
     }
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 

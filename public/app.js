@@ -9,22 +9,63 @@
   const CHUNK_SIZE = 16 * 1024;
   const DC_HIGH_WATERMARK = 256 * 1024;
   const DC_LOW_WATERMARK = 64 * 1024;
-  const TARGET_VIDEO_MAX_BITRATE = 8_000_000;
-  const TARGET_AUDIO_MAX_BITRATE = 192_000;
+  const TARGET_AUDIO_MAX_BITRATE = 256_000;
+  const QUALITY_STORAGE_KEY = 'screenbeam_quality';
+  const QUALITY_PRESETS = {
+    max: {
+      label: 'Maximum quality',
+      desc: 'Native up to 4K, ideally 60 fps.',
+      width: 3840,
+      height: 2160,
+      fps: 60,
+      maxBitrate4k: 30_000_000,
+      maxBitrate1080: 15_000_000,
+      sdpMinKbps: 4000,
+      sdpStartKbps: 12000,
+      sdpMaxKbps: 30000,
+    },
+    standard: {
+      label: 'Standard',
+      desc: '1080p, 30 fps.',
+      width: 1920,
+      height: 1080,
+      fps: 30,
+      maxBitrate4k: 15_000_000,
+      maxBitrate1080: 15_000_000,
+      sdpMinKbps: 2000,
+      sdpStartKbps: 6000,
+      sdpMaxKbps: 15000,
+    },
+    saver: {
+      label: 'Data saver',
+      desc: '720p for slower connections.',
+      width: 1280,
+      height: 720,
+      fps: 30,
+      maxBitrate4k: 4_000_000,
+      maxBitrate1080: 4_000_000,
+      sdpMinKbps: 500,
+      sdpStartKbps: 2000,
+      sdpMaxKbps: 4000,
+    },
+  };
+  const QUALITY_KEYS = ['max', 'standard', 'saver'];
   const MAX_ICE_RESTARTS = 4;
   const MAX_RECEIVED_PHOTOS = 25;
+  const MAX_SAVED_FILES = 50;
   const LARGE_VIDEO_BYTES = 200 * 1024 * 1024;
   const CONTROLS_IDLE_MS = 3000;
-  const FIT_MODE_STORAGE_KEY = 'screenbeam_fit_mode';
-  const FIT_MODES = ['fill', 'stretch', 'fit'];
-  const FIT_MODE_CSS = {
-    fill: 'cover',
-    stretch: 'fill',
-    fit: 'contain',
+  const STATS_INTERVAL_MS = 2000;
+  const DISPLAY_MODE_STORAGE_KEY = 'screenbeam_display_mode';
+  const DISPLAY_MODES = ['fill', 'crop', 'original'];
+  const DISPLAY_MODE_CSS = {
+    fill: 'fill',
+    crop: 'cover',
+    original: 'contain',
   };
   const ZOOM_STORAGE_KEY = 'screenbeam_zoom_percent';
   const ZOOM_MIN = 75;
-  const ZOOM_MAX = 115;
+  const ZOOM_MAX = 135;
   const ZOOM_STEP = 5;
 
   // ===== Environment / Capabilities =====
@@ -74,10 +115,13 @@
     receiveProgressBar: $('receive-progress-bar'),
     receiveProgressFill: $('receive-progress-fill'),
     btnNewCode: $('btn-new-code'),
+    receiveLobbyFileActions: $('receive-lobby-file-actions'),
+    btnReceiveSendFile: $('btn-receive-send-file'),
+    btnReceiveLobbyFiles: $('btn-receive-lobby-files'),
     btnReceiveKick: $('btn-receive-kick'),
 
-    receiverNoAudio: $('receiver-no-audio'),
-    receiverLiveAlert: $('receiver-live-alert'),
+    tapFullscreenOverlay: $('tap-fullscreen-overlay'),
+    btnTapFullscreen: $('btn-tap-fullscreen'),
     autoplayOverlay: $('autoplay-overlay'),
     btnOverlayPlay: $('btn-overlay-play'),
     photoControls: $('photo-controls'),
@@ -85,15 +129,20 @@
     photoLabel: $('photo-label'),
     btnPhotoNext: $('btn-photo-next'),
     receiverControls: $('receiver-controls'),
+    receiverMetaRow: $('receiver-meta-row'),
+    receiverStats: $('receiver-stats'),
+    receiverNoAudio: $('receiver-no-audio'),
+    receiverStutterHint: $('receiver-stutter-hint'),
     btnStagePlay: $('btn-stage-play'),
     btnStageMute: $('btn-stage-mute'),
     btnModeFill: $('btn-mode-fill'),
-    btnModeStretch: $('btn-mode-stretch'),
-    btnModeFit: $('btn-mode-fit'),
+    btnModeCrop: $('btn-mode-crop'),
+    btnModeOriginal: $('btn-mode-original'),
     btnZoomOut: $('btn-zoom-out'),
     btnZoomReset: $('btn-zoom-reset'),
     btnZoomIn: $('btn-zoom-in'),
     btnStageFullscreen: $('btn-stage-fullscreen'),
+    btnStageFiles: $('btn-stage-files'),
     btnStageStop: $('btn-stage-stop'),
 
     // Share
@@ -108,15 +157,21 @@
     shareStepPick: $('share-step-pick'),
     sharePickInstruction: $('share-pick-instruction'),
     sharePickAlert: $('share-pick-alert'),
+    pickQualityGroup: $('pick-quality-group'),
+    pickQualityDesc: $('pick-quality-desc'),
     btnStartScreen: $('btn-start-screen'),
     audioTip: $('audio-tip'),
     btnPickMedia: $('btn-pick-media'),
+    btnSharePickFiles: $('btn-share-pick-files'),
     mediaFileInput: $('media-file-input'),
 
     shareStepLive: $('share-step-live'),
     shareLiveHeading: $('share-live-heading'),
     shareAudioNote: $('share-audio-note'),
     shareLiveAlert: $('share-live-alert'),
+    shareQualityGroup: $('share-quality-group'),
+    shareStats: $('share-stats'),
+    shareStutterHint: $('share-stutter-hint'),
     localPreview: $('local-preview'),
     localPhotoPreview: $('local-photo-preview'),
     localVideoControls: $('local-video-controls'),
@@ -127,7 +182,23 @@
     shareTransferLabel: $('share-transfer-label'),
     shareProgressBar: $('share-progress-bar'),
     shareProgressFill: $('share-progress-fill'),
+    btnShareSendFile: $('btn-share-send-file'),
+    btnShareLiveFiles: $('btn-share-live-files'),
     btnStopSharing: $('btn-stop-sharing'),
+
+    // Shared any-file transfer & download panel
+    anyFileInput: $('any-file-input'),
+    filesPanel: $('files-panel'),
+    btnPanelSendFile: $('btn-panel-send-file'),
+    btnPanelClearFiles: $('btn-panel-clear-files'),
+    btnPanelCloseFiles: $('btn-panel-close-files'),
+    filesPanelAlert: $('files-panel-alert'),
+    panelTransferBox: $('panel-transfer-box'),
+    panelTransferLabel: $('panel-transfer-label'),
+    panelProgressBar: $('panel-progress-bar'),
+    panelProgressFill: $('panel-progress-fill'),
+    filesEmpty: $('files-empty'),
+    filesList: $('files-list'),
   };
 
   // ===== State =====
@@ -168,8 +239,15 @@
     offerChain: Promise.resolve(),
     iceRestartAttempts: 0,
     iceDisconnectTimer: null,
+    peerVideoMimeTypes: null,
+    statsTimer: null,
+    prevStatsSample: null,
+    stutterStreak: 0,
+    isStuttering: false,
+    lastRxStats: null,
 
     // Sharer media
+    qualityPreset: loadSavedQuality(), // 'max' | 'standard' | 'saver'
     shareKind: 'idle', // 'idle' | 'screen' | 'video' | 'photo' | 'video-transfer'
     shareLabel: '',
     localStream: null,
@@ -192,8 +270,11 @@
     receivedPhotos: [],
     currentPhotoIndex: -1,
     incomingFile: null,
+    savedFiles: [], // [{ id, name, size, mimeType, url, direction: 'received' | 'sent' }]
+    sendingFile: false,
     controlsHideTimer: null,
-    fitMode: loadSavedFitMode(), // 'fill' | 'stretch' | 'fit'
+    tapFullscreenDismissed: false,
+    fitMode: loadSavedFitMode(), // 'fill' | 'crop' | 'original'
     zoomPercent: loadSavedZoom(),
     orientationTimer: null,
     wakeLock: null,
@@ -208,6 +289,7 @@
     }
 
     configureDeviceCapabilities();
+    applyQualityButtons();
     applyFitMode();
     applyZoom();
     bindEvents();
@@ -246,14 +328,32 @@
       el.btnStartScreen.hidden = true;
       el.audioTip.hidden = true;
       el.btnPickMedia.className = 'btn btn-primary btn-large btn-full';
-      el.btnPickMedia.textContent = 'Choose photo or video';
+      el.btnPickMedia.textContent = 'Choose photo, video, or file';
       el.sharePickInstruction.textContent =
-        "This browser can't share your screen. Choose a photo or video to send.";
+        "This browser can't share your screen. Choose a photo, video, or file to send.";
     }
   }
 
   function updateWakingBanner() {
-    el.wakingBanner.hidden = !(state.configWaking || state.wsWaking);
+    const shouldShow =
+      !state.wsConnected &&
+      !isStageMediaVisible() &&
+      (state.configWaking || state.wsWaking);
+    el.wakingBanner.hidden = !shouldShow;
+  }
+
+  function markServerAwake() {
+    state.configWaking = false;
+    state.wsWaking = false;
+    if (state.configSlowTimer) {
+      clearTimeout(state.configSlowTimer);
+      state.configSlowTimer = null;
+    }
+    if (state.wsSlowTimer) {
+      clearTimeout(state.wsSlowTimer);
+      state.wsSlowTimer = null;
+    }
+    updateWakingBanner();
   }
 
   async function loadConfig() {
@@ -261,18 +361,23 @@
       clearTimeout(state.configRetryTimer);
       state.configRetryTimer = null;
     }
-    if (!state.configSlowTimer && !state.configLoaded) {
+    if (!state.configSlowTimer && !state.configLoaded && !state.wsConnected && !isStageMediaVisible()) {
       state.configSlowTimer = setTimeout(() => {
         state.configSlowTimer = null;
-        if (!state.configLoaded) {
+        if (!state.configLoaded && !state.wsConnected && !isStageMediaVisible()) {
           state.configWaking = true;
           updateWakingBanner();
         }
       }, 2500);
     }
 
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
     try {
-      const res = await fetch('/api/config', { cache: 'no-store' });
+      const res = await fetch('/api/config', {
+        cache: 'no-store',
+        signal: ctrl ? ctrl.signal : undefined,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
@@ -288,11 +393,15 @@
       }
       updateWakingBanner();
     } catch {
-      state.configWaking = true;
-      updateWakingBanner();
+      if (!state.wsConnected && !isStageMediaVisible()) {
+        state.configWaking = true;
+        updateWakingBanner();
+      }
       state.configRetryAttempt += 1;
       const delay = Math.min(5000, 1500 + state.configRetryAttempt * 1000);
       state.configRetryTimer = setTimeout(loadConfig, delay);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
     }
   }
 
@@ -305,12 +414,26 @@
     el.btnReceiveBack.addEventListener('click', () => leaveToHome());
     el.btnNewCode.addEventListener('click', requestNewCode);
     el.btnReceiveKick.addEventListener('click', kickSharer);
+    el.btnReceiveSendFile.addEventListener('click', openAnyFilePicker);
+    el.btnReceiveLobbyFiles.addEventListener('click', openFilesPanel);
+    el.btnStageFiles.addEventListener('click', openFilesPanel);
+    el.btnSharePickFiles.addEventListener('click', openFilesPanel);
+    el.btnShareLiveFiles.addEventListener('click', openFilesPanel);
+    el.btnShareSendFile.addEventListener('click', openAnyFilePicker);
+    el.btnPanelSendFile.addEventListener('click', openAnyFilePicker);
+    el.btnPanelClearFiles.addEventListener('click', clearSavedFiles);
+    el.btnPanelCloseFiles.addEventListener('click', closeFilesPanel);
+    el.filesPanel.addEventListener('click', (e) => {
+      if (e.target === el.filesPanel) closeFilesPanel();
+    });
+    el.anyFileInput.addEventListener('change', handleAnyFilesSelected);
+    el.btnTapFullscreen.addEventListener('click', handleTapFullscreen);
     el.btnOverlayPlay.addEventListener('click', handleOverlayPlay);
     el.btnStagePlay.addEventListener('click', toggleReceiverPlay);
     el.btnStageMute.addEventListener('click', toggleReceiverMute);
     el.btnModeFill.addEventListener('click', () => setFitMode('fill'));
-    el.btnModeStretch.addEventListener('click', () => setFitMode('stretch'));
-    el.btnModeFit.addEventListener('click', () => setFitMode('fit'));
+    el.btnModeCrop.addEventListener('click', () => setFitMode('crop'));
+    el.btnModeOriginal.addEventListener('click', () => setFitMode('original'));
     el.btnZoomOut.addEventListener('click', () => changeZoom(-ZOOM_STEP));
     el.btnZoomIn.addEventListener('click', () => changeZoom(ZOOM_STEP));
     el.btnZoomReset.addEventListener('click', () => setZoom(100));
@@ -322,7 +445,14 @@
     el.remotePhoto.addEventListener('dblclick', toggleFullscreen);
     el.remoteVideo.addEventListener('resize', handleMediaSizeChange);
     el.remoteVideo.addEventListener('loadedmetadata', handleMediaSizeChange);
-    el.remotePhoto.addEventListener('load', handleMediaSizeChange);
+    el.remoteVideo.addEventListener('playing', () => {
+      markServerAwake();
+      hideLiveAlert();
+    });
+    el.remotePhoto.addEventListener('load', () => {
+      markServerAwake();
+      handleMediaSizeChange();
+    });
 
     ['mousemove', 'mousedown', 'touchstart', 'pointermove', 'click'].forEach((evt) => {
       el.receiverStage.addEventListener(evt, wakeReceiverControls, { passive: true });
@@ -364,6 +494,9 @@
       hideMessage(el.shareError);
     });
     el.joinForm.addEventListener('submit', handleJoinSubmit);
+    document.querySelectorAll('[data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => setQualityPreset(btn.getAttribute('data-quality')));
+    });
     el.btnStartScreen.addEventListener('click', startScreenShare);
     el.btnPickMedia.addEventListener('click', () => {
       el.mediaFileInput.value = '';
@@ -485,6 +618,8 @@
     clearExpiryTimer();
     clearControlsHideTimer();
     clearReceivedMedia();
+    clearSavedFiles();
+    closeFilesPanel();
     closeWebSocket(true);
 
     state.roomCode = null;
@@ -548,12 +683,7 @@
       if (state.ws !== ws) return;
       state.wsConnected = true;
       state.wsReconnectAttempt = 0;
-      state.wsWaking = false;
-      if (state.wsSlowTimer) {
-        clearTimeout(state.wsSlowTimer);
-        state.wsSlowTimer = null;
-      }
-      updateWakingBanner();
+      markServerAwake();
       if (!state.configLoaded) loadConfig();
       startWsPing();
       handleWsOpen();
@@ -683,13 +813,12 @@
   }
 
   function handleWsDropped() {
-    state.wsWaking = true;
-    updateWakingBanner();
+    if (!isStageMediaVisible()) {
+      state.wsWaking = true;
+      updateWakingBanner();
+    }
     if (state.mode === 'receive') {
       el.receiveStatus.textContent = 'Server is starting, please wait';
-      if (isStageMediaVisible()) {
-        showLiveAlert('Server is starting, please wait');
-      }
     } else if (state.mode === 'share') {
       if (state.paired) {
         showShareActiveMessage('Server is starting, please wait');
@@ -701,6 +830,7 @@
   }
 
   function handleWsMessage(msg) {
+    markServerAwake();
     switch (msg.type) {
       case 'room-created': onRoomCreated(msg); break;
       case 'room-resumed': onRoomResumed(msg); break;
@@ -744,6 +874,7 @@
     el.codeDisplay.hidden = false;
     el.btnNewCode.hidden = true;
     el.btnReceiveKick.hidden = true;
+    el.receiveLobbyFileActions.hidden = true;
     hideMessage(el.receiveAlert);
     showReceiverLobby();
     startExpiryCountdown();
@@ -851,6 +982,8 @@
     el.receiveStatus.textContent = 'Connecting…';
     el.btnNewCode.hidden = true;
     el.btnReceiveKick.hidden = false;
+    el.receiveLobbyFileActions.hidden = false;
+    updateFilesButtons();
     hideMessage(el.receiveAlert);
     ensurePeerConnection();
   }
@@ -960,6 +1093,7 @@
     el.receiveStatus.textContent = 'Getting a code…';
     el.btnNewCode.hidden = true;
     el.btnReceiveKick.hidden = true;
+    el.receiveLobbyFileActions.hidden = true;
     hideMessage(el.receiveAlert);
     el.receiveTransferBox.hidden = true;
     el.receiverNoAudio.hidden = true;
@@ -999,15 +1133,22 @@
     document.documentElement.classList.remove('receiver-streaming');
     document.body.classList.remove('receiver-streaming');
     clearStageViewportStyles();
-    el.receiverLobby.hidden = false;
+    el.receiveLobby.hidden = false;
+    el.receiveLobbyFileActions.hidden = !state.paired && state.savedFiles.length === 0;
     el.remoteVideo.hidden = true;
     el.remotePhoto.hidden = true;
     el.receiverControls.hidden = true;
+    el.tapFullscreenOverlay.hidden = true;
     el.autoplayOverlay.hidden = true;
     el.receiverNoAudio.hidden = true;
+    el.receiverStutterHint.hidden = true;
+    el.receiverStats.hidden = true;
+    el.receiverMetaRow.hidden = true;
     el.photoControls.hidden = true;
     el.receiverStage.classList.remove('cursor-hidden');
+    state.tapFullscreenDismissed = false;
     clearControlsHideTimer();
+    updateWakingBanner();
   }
 
   function showReceiverVideoStage() {
@@ -1018,13 +1159,16 @@
     el.remotePhoto.hidden = true;
     el.photoControls.hidden = true;
     el.remoteVideo.hidden = false;
-    el.receiverControls.hidden = false;
+    // Show only the video on start; controls appear when mouse or remote is used
+    el.receiverControls.hidden = true;
     el.btnStagePlay.hidden = false;
     el.btnStageMute.hidden = false;
     applyFitMode();
     applyZoom();
     syncStageViewport();
-    wakeReceiverControls();
+    markServerAwake();
+    updateTapFullscreenPrompt();
+    updateReceiverMetaRow();
   }
 
   function showReceiverPhotoStage() {
@@ -1035,15 +1179,19 @@
     el.remoteVideo.hidden = true;
     el.autoplayOverlay.hidden = true;
     el.receiverNoAudio.hidden = true;
+    el.receiverStutterHint.hidden = true;
+    el.receiverStats.hidden = true;
     el.remotePhoto.hidden = false;
-    el.receiverControls.hidden = false;
+    el.receiverControls.hidden = true;
     el.btnStagePlay.hidden = true;
     el.btnStageMute.hidden = true;
     applyFitMode();
     applyZoom();
     syncStageViewport();
     updatePhotoControls();
-    wakeReceiverControls();
+    markServerAwake();
+    updateTapFullscreenPrompt();
+    updateReceiverMetaRow();
   }
 
   function isStageMediaVisible() {
@@ -1061,34 +1209,44 @@
     try { el.remoteVideo.load(); } catch { /* ignore */ }
     state.remoteStream = null;
     state.lastAutoplayHasAudio = null;
-
-    if (state.receivedVideoUrl) {
-      URL.revokeObjectURL(state.receivedVideoUrl);
-      state.receivedVideoUrl = null;
-    }
+    // Do not revoke blob URLs owned by savedFiles so sent/received files remain downloadable
+    state.receivedVideoUrl = null;
 
     el.remotePhoto.removeAttribute('src');
-    for (const p of state.receivedPhotos) {
-      URL.revokeObjectURL(p.url);
-    }
     state.receivedPhotos = [];
     state.currentPhotoIndex = -1;
     state.incomingFile = null;
     el.receiveTransferBox.hidden = true;
     el.receiverNoAudio.hidden = true;
+    el.receiverStutterHint.hidden = true;
+    el.receiverStats.hidden = true;
+    el.receiverMetaRow.hidden = true;
+    el.tapFullscreenOverlay.hidden = true;
     el.autoplayOverlay.hidden = true;
     el.photoControls.hidden = true;
+    state.tapFullscreenDismissed = false;
+    state.prevStatsSample = null;
+    state.stutterStreak = 0;
+    state.isStuttering = false;
     applyFitMode();
   }
 
   function showLiveAlert(text) {
-    el.receiverLiveAlert.textContent = text;
-    el.receiverLiveAlert.hidden = false;
+    if (!isStageMediaVisible()) {
+      showMessage(el.receiveAlert, text);
+      return;
+    }
+    el.receiverStutterHint.textContent = text;
+    el.receiverStutterHint.hidden = false;
+    updateReceiverMetaRow();
+    wakeReceiverControls();
   }
 
   function hideLiveAlert() {
-    el.receiverLiveAlert.hidden = true;
-    el.receiverLiveAlert.textContent = '';
+    if (!state.isStuttering) {
+      el.receiverStutterHint.hidden = true;
+      updateReceiverMetaRow();
+    }
   }
 
   // ===== Sharer UI Helpers =====
@@ -1195,6 +1353,7 @@
       if (state.pc === pc && state.mode === 'receive') handleRemoteTrack(event);
     };
 
+    startStatsPolling();
     return pc;
   }
 
@@ -1215,7 +1374,9 @@
 
     dc.onopen = () => {
       if (state.dc !== dc) return;
-      if (state.mode === 'share' && state.shareKind !== 'idle') {
+      if (state.mode === 'receive') {
+        sendReceiverCodecCaps();
+      } else if (state.mode === 'share' && state.shareKind !== 'idle') {
         sendDataChannelJson({
           type: 'meta',
           kind: state.shareKind,
@@ -1251,6 +1412,7 @@
       clearTimeout(state.iceDisconnectTimer);
       state.iceDisconnectTimer = null;
     }
+    stopStatsPolling();
     if (state.dc) {
       try { state.dc.close(); } catch { /* ignore */ }
       state.dc = null;
@@ -1268,6 +1430,11 @@
     state.localSenders = [];
     state.pendingCandidates = [];
     state.iceRestartAttempts = 0;
+    state.peerVideoMimeTypes = null;
+    state.lastRxStats = null;
+    state.prevStatsSample = null;
+    state.stutterStreak = 0;
+    state.isStuttering = false;
   }
 
   function sendOffer({ iceRestart = false } = {}) {
@@ -1315,6 +1482,7 @@
       try {
         await pc.setRemoteDescription(new RTCSessionDescription(signal));
         await flushPendingCandidates(pc);
+        preferVideoCodecs(pc);
 
         const rawAnswer = await pc.createAnswer();
         const tunedAnswer = { type: rawAnswer.type, sdp: tuneSdp(rawAnswer.sdp) };
@@ -1410,6 +1578,7 @@
       state.iceDisconnectTimer = null;
     }
     state.iceRestartAttempts = 0;
+    markServerAwake();
 
     if (state.mode === 'receive') {
       hideLiveAlert();
@@ -1445,33 +1614,174 @@
     }
   }
 
-  // ===== Quality Tuning (1080p @ 30fps, smooth motion) =====
-  function preferVideoCodecs(pc) {
-    if (typeof RTCRtpSender === 'undefined' || typeof RTCRtpSender.getCapabilities !== 'function') {
-      return;
-    }
+  // ===== Quality Presets, Codec Selection & Stats =====
+  function loadSavedQuality() {
     try {
-      const caps = RTCRtpSender.getCapabilities('video');
+      const raw = localStorage.getItem(QUALITY_STORAGE_KEY);
+      if (QUALITY_KEYS.includes(raw)) return raw;
+    } catch {
+      // ignore
+    }
+    return 'max';
+  }
+
+  function saveQuality(key) {
+    try {
+      localStorage.setItem(QUALITY_STORAGE_KEY, key);
+    } catch {
+      // ignore
+    }
+  }
+
+  function getActiveQuality() {
+    return QUALITY_PRESETS[state.qualityPreset] || QUALITY_PRESETS.max;
+  }
+
+  function applyQualityButtons() {
+    const preset = getActiveQuality();
+    document.querySelectorAll('[data-quality]').forEach((btn) => {
+      const active = btn.getAttribute('data-quality') === state.qualityPreset;
+      btn.classList.toggle('btn-mode-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    if (el.pickQualityDesc) el.pickQualityDesc.textContent = preset.desc;
+  }
+
+  async function setQualityPreset(key) {
+    if (!QUALITY_KEYS.includes(key)) return;
+    state.qualityPreset = key;
+    saveQuality(key);
+    applyQualityButtons();
+    state.stutterStreak = 0;
+    state.isStuttering = false;
+    state.lastRxStats = null;
+    el.shareStutterHint.hidden = true;
+
+    const track = state.localStream && state.localStream.getVideoTracks()[0];
+    if (track && state.shareKind === 'screen') {
+      const preset = getActiveQuality();
+      try {
+        await track.applyConstraints({
+          width: { ideal: preset.width, max: preset.width },
+          height: { ideal: preset.height, max: preset.height },
+          frameRate: { ideal: preset.fps, max: preset.fps },
+        });
+      } catch {
+        try {
+          await track.applyConstraints({
+            width: { ideal: preset.width },
+            height: { ideal: preset.height },
+            frameRate: { ideal: preset.fps },
+          });
+        } catch {
+          // Proceed with sender bitrate update even if capture refuses constraint change
+        }
+      }
+    }
+    if (state.pc && state.mode === 'share' && state.paired && state.shareKind !== 'idle') {
+      await applySenderParameters();
+      sendOffer({ iceRestart: false });
+    }
+  }
+
+  function getVideoTargetBitrate(track) {
+    const preset = getActiveQuality();
+    if (state.qualityPreset !== 'max') {
+      return preset.maxBitrate1080;
+    }
+    let width = 0;
+    let height = 0;
+    if (track && typeof track.getSettings === 'function') {
+      const s = track.getSettings();
+      width = Number(s.width) || 0;
+      height = Number(s.height) || 0;
+    }
+    if (state.prevStatsSample && state.prevStatsSample.width && state.prevStatsSample.height) {
+      width = Math.max(width, state.prevStatsSample.width);
+      height = Math.max(height, state.prevStatsSample.height);
+    }
+    // 30 Mbps for 4K / above 1080p; 15 Mbps for 1080p and below
+    return width > 1920 || height > 1080 ? preset.maxBitrate4k : preset.maxBitrate1080;
+  }
+
+  function sendReceiverCodecCaps() {
+    try {
+      const caps =
+        (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video')) ||
+        (typeof RTCRtpSender !== 'undefined' && RTCRtpSender.getCapabilities && RTCRtpSender.getCapabilities('video'));
       if (!caps || !Array.isArray(caps.codecs)) return;
-      const codecs = caps.codecs.slice();
-      const isPref = (c) => /^video\/h264$/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine || '');
-      const isH264 = (c) => /^video\/h264$/i.test(c.mimeType);
-      codecs.sort((a, b) => (isPref(a) ? 0 : isH264(a) ? 1 : 2) - (isPref(b) ? 0 : isH264(b) ? 1 : 2));
+      const mimes = [];
+      for (const c of caps.codecs) {
+        const mime = (c.mimeType || '').toLowerCase();
+        if (mime && mime !== 'video/rtx' && mime !== 'video/red' && mime !== 'video/ulpfec' && !mimes.includes(mime)) {
+          mimes.push(mime);
+        }
+      }
+      sendDataChannelJson({ type: 'rx-codecs', mimes });
+    } catch {
+      // ignore
+    }
+  }
+
+  function codecRank(codec, sharedMimes) {
+    const mime = (codec.mimeType || '').toLowerCase();
+    const fmtp = (codec.sdpFmtpLine || '').toLowerCase();
+    // Keep RTX/RED/ULPFEC untouched at the end so retransmission/FEC stays enabled
+    if (mime === 'video/rtx' || mime === 'video/red' || mime === 'video/ulpfec') return 99;
+    const isShared = !sharedMimes || sharedMimes.has(mime);
+    const baseOffset = isShared ? 0 : 20;
+
+    if (mime === 'video/h264') {
+      if (fmtp.includes('packetization-mode=1')) {
+        if (/profile-level-id=64/.test(fmtp)) return baseOffset + 0; // High profile (great 1080p60/4K hw decode)
+        if (/profile-level-id=4d/.test(fmtp)) return baseOffset + 1; // Main profile
+        if (/profile-level-id=42e0/.test(fmtp)) return baseOffset + 2; // Constrained Baseline
+        return baseOffset + 3;
+      }
+      return baseOffset + 4;
+    }
+    if (mime === 'video/vp9') {
+      return fmtp.includes('profile-id=0') ? baseOffset + 5 : baseOffset + 6;
+    }
+    if (mime === 'video/av1') return baseOffset + 7;
+    if (mime === 'video/vp8') return baseOffset + 8;
+    return baseOffset + 15;
+  }
+
+  function preferVideoCodecs(pc) {
+    const getCaps =
+      state.mode === 'receive'
+        ? (typeof RTCRtpReceiver !== 'undefined' && RTCRtpReceiver.getCapabilities && (() => RTCRtpReceiver.getCapabilities('video')))
+        : (typeof RTCRtpSender !== 'undefined' && RTCRtpSender.getCapabilities && (() => RTCRtpSender.getCapabilities('video')));
+    if (!getCaps) return;
+
+    try {
+      const caps = getCaps();
+      if (!caps || !Array.isArray(caps.codecs)) return;
+      const sharedMimes = Array.isArray(state.peerVideoMimeTypes) && state.peerVideoMimeTypes.length > 0
+        ? new Set(state.peerVideoMimeTypes.map((m) => String(m).toLowerCase()))
+        : null;
+      const codecs = caps.codecs.slice().sort((a, b) => codecRank(a, sharedMimes) - codecRank(b, sharedMimes));
 
       const transceivers = pc.getTransceivers ? pc.getTransceivers() : [];
       for (const t of transceivers) {
-        if (t.sender && t.sender.track && t.sender.track.kind === 'video' && typeof t.setCodecPreferences === 'function') {
+        if (typeof t.setCodecPreferences !== 'function') continue;
+        const kind =
+          (t.sender && t.sender.track && t.sender.track.kind) ||
+          (t.receiver && t.receiver.track && t.receiver.track.kind);
+        if (kind === 'video') {
           t.setCodecPreferences(codecs);
         }
       }
     } catch {
-      // ignore
+      // ignore if browser rejects codec preference order
     }
   }
 
   async function applySenderParameters() {
     const pc = state.pc;
     if (!pc || typeof pc.getSenders !== 'function') return;
+    const preset = getActiveQuality();
 
     for (const sender of pc.getSenders()) {
       if (!sender.track) continue;
@@ -1481,13 +1791,25 @@
         } catch {
           // ignore
         }
+        const maxBitrate = getVideoTargetBitrate(sender.track);
         await setSenderParamsSafely(sender, [
           {
-            degradationPreference: 'maintain-framerate',
-            encoding: { maxBitrate: TARGET_VIDEO_MAX_BITRATE, maxFramerate: 30, scaleResolutionDownBy: 1.0 },
+            degradationPreference: 'balanced',
+            encoding: {
+              maxBitrate,
+              maxFramerate: preset.fps,
+              scaleResolutionDownBy: 1.0,
+              priority: 'high',
+              networkPriority: 'high',
+            },
           },
-          { encoding: { maxBitrate: TARGET_VIDEO_MAX_BITRATE, maxFramerate: 30 } },
-          { encoding: { maxBitrate: TARGET_VIDEO_MAX_BITRATE } },
+          {
+            degradationPreference: 'balanced',
+            encoding: { maxBitrate, maxFramerate: preset.fps, scaleResolutionDownBy: 1.0 },
+          },
+          { encoding: { maxBitrate, maxFramerate: preset.fps, scaleResolutionDownBy: 1.0 } },
+          { encoding: { maxBitrate, maxFramerate: preset.fps } },
+          { encoding: { maxBitrate } },
         ]);
       } else if (sender.track.kind === 'audio') {
         await setSenderParamsSafely(sender, [{ encoding: { maxBitrate: TARGET_AUDIO_MAX_BITRATE } }]);
@@ -1513,6 +1835,7 @@
 
   function tuneSdp(sdp) {
     if (!sdp || typeof sdp !== 'string') return sdp;
+    const preset = getActiveQuality();
     const lines = sdp.split(/\r?\n/);
     const opusPts = new Set();
     const videoPts = new Set();
@@ -1524,28 +1847,202 @@
       if (v) videoPts.add(v[1]);
     }
 
-    return lines
-      .map((line) => {
-        const m = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
-        if (!m) return line;
-        const pt = m[1];
-        let params = m[2].trim();
-        if (opusPts.has(pt)) {
-          params = upsertFmtp(params, 'stereo', '1');
-          params = upsertFmtp(params, 'sprop-stereo', '1');
-          params = upsertFmtp(params, 'maxaveragebitrate', String(TARGET_AUDIO_MAX_BITRATE));
-          params = upsertFmtp(params, 'usedtx', '0');
-          return `a=fmtp:${pt} ${params}`;
+    const updated = lines.map((line) => {
+      const m = /^a=fmtp:(\d+)\s+(.*)$/.exec(line);
+      if (!m) return line;
+      const pt = m[1];
+      let params = m[2].trim();
+      if (opusPts.has(pt)) {
+        params = upsertFmtp(params, 'stereo', '1');
+        params = upsertFmtp(params, 'sprop-stereo', '1');
+        params = upsertFmtp(params, 'maxaveragebitrate', String(TARGET_AUDIO_MAX_BITRATE));
+        params = upsertFmtp(params, 'maxplaybackrate', '48000');
+        params = upsertFmtp(params, 'cbr', '0');
+        params = upsertFmtp(params, 'usedtx', '0');
+        return `a=fmtp:${pt} ${params}`;
+      }
+      if (videoPts.has(pt)) {
+        params = upsertFmtp(params, 'x-google-min-bitrate', String(preset.sdpMinKbps));
+        params = upsertFmtp(params, 'x-google-start-bitrate', String(preset.sdpStartKbps));
+        params = upsertFmtp(params, 'x-google-max-bitrate', String(preset.sdpMaxKbps));
+        return `a=fmtp:${pt} ${params}`;
+      }
+      return line;
+    });
+
+    // Also add/update standard b=AS:<kbps> in the video media section so high bitrates aren't capped
+    const out = [];
+    let inVideo = false;
+    let videoBwInserted = false;
+    for (let i = 0; i < updated.length; i += 1) {
+      const line = updated[i];
+      if (line.startsWith('m=')) {
+        if (inVideo && !videoBwInserted) {
+          out.push(`b=AS:${preset.sdpMaxKbps}`);
+          videoBwInserted = true;
         }
-        if (videoPts.has(pt)) {
-          params = upsertFmtp(params, 'x-google-min-bitrate', '2000');
-          params = upsertFmtp(params, 'x-google-start-bitrate', '6000');
-          params = upsertFmtp(params, 'x-google-max-bitrate', '10000');
-          return `a=fmtp:${pt} ${params}`;
+        inVideo = line.startsWith('m=video ');
+        videoBwInserted = false;
+        out.push(line);
+        continue;
+      }
+      if (inVideo && line.startsWith('b=AS:')) {
+        out.push(`b=AS:${preset.sdpMaxKbps}`);
+        videoBwInserted = true;
+        continue;
+      }
+      out.push(line);
+      if (inVideo && !videoBwInserted && line.startsWith('c=')) {
+        out.push(`b=AS:${preset.sdpMaxKbps}`);
+        videoBwInserted = true;
+      }
+    }
+    if (inVideo && !videoBwInserted) {
+      out.push(`b=AS:${preset.sdpMaxKbps}`);
+    }
+    return out.join('\r\n');
+  }
+
+  function startStatsPolling() {
+    stopStatsPolling();
+    state.prevStatsSample = null;
+    state.stutterStreak = 0;
+    state.isStuttering = false;
+    state.statsTimer = setInterval(pollWebRtcStats, STATS_INTERVAL_MS);
+  }
+
+  function stopStatsPolling() {
+    if (state.statsTimer) {
+      clearInterval(state.statsTimer);
+      state.statsTimer = null;
+    }
+    state.prevStatsSample = null;
+    state.stutterStreak = 0;
+    state.isStuttering = false;
+  }
+
+  async function pollWebRtcStats() {
+    const pc = state.pc;
+    if (!pc || typeof pc.getStats !== 'function') return;
+    if (state.mode === 'receive' && state.remoteStreamKind !== 'screen' && state.remoteStreamKind !== 'video') {
+      el.receiverStats.hidden = true;
+      el.receiverStutterHint.hidden = true;
+      updateReceiverMetaRow();
+      return;
+    }
+    if (state.mode === 'share' && state.shareKind !== 'screen' && state.shareKind !== 'video') {
+      el.shareStats.hidden = true;
+      el.shareStutterHint.hidden = true;
+      return;
+    }
+
+    try {
+      const stats = await pc.getStats();
+      let videoReport = null;
+      let remoteInbound = null;
+      stats.forEach((s) => {
+        const isVideo = s.kind === 'video' || s.mediaType === 'video';
+        if (state.mode === 'share' && s.type === 'outbound-rtp' && isVideo) videoReport = s;
+        if (state.mode === 'share' && s.type === 'remote-inbound-rtp' && isVideo) remoteInbound = s;
+        if (state.mode === 'receive' && s.type === 'inbound-rtp' && isVideo) videoReport = s;
+      });
+      if (!videoReport) return;
+
+      const bytes = state.mode === 'share' ? (videoReport.bytesSent || 0) : (videoReport.bytesReceived || 0);
+      const ts = videoReport.timestamp || Date.now();
+      const width = videoReport.frameWidth || (isShowingVideo() ? el.remoteVideo.videoWidth : 0) || 0;
+      const height = videoReport.frameHeight || (isShowingVideo() ? el.remoteVideo.videoHeight : 0) || 0;
+      const dropped =
+        typeof videoReport.framesDropped === 'number'
+          ? videoReport.framesDropped
+          : (state.mode === 'share' && state.lastRxStats && typeof state.lastRxStats.dropped === 'number'
+              ? state.lastRxStats.dropped
+              : null);
+      const decoded = typeof videoReport.framesDecoded === 'number' ? videoReport.framesDecoded : null;
+      const encoded = typeof videoReport.framesEncoded === 'number' ? videoReport.framesEncoded : null;
+
+      let mbps = null;
+      let fps = typeof videoReport.framesPerSecond === 'number' ? videoReport.framesPerSecond : null;
+      let droppedDelta = 0;
+      let framesDelta = 0;
+
+      if (state.prevStatsSample && ts > state.prevStatsSample.ts) {
+        const dtSec = (ts - state.prevStatsSample.ts) / 1000;
+        if (dtSec > 0.2) {
+          mbps = Math.max(0, ((bytes - state.prevStatsSample.bytes) * 8) / dtSec / 1_000_000);
+          if (state.mode === 'receive' && decoded !== null && state.prevStatsSample.decoded !== null) {
+            framesDelta = Math.max(0, decoded - state.prevStatsSample.decoded);
+            if (fps === null) fps = framesDelta / dtSec;
+          } else if (state.mode === 'share' && encoded !== null && state.prevStatsSample.encoded !== null) {
+            framesDelta = Math.max(0, encoded - state.prevStatsSample.encoded);
+            if (fps === null) fps = framesDelta / dtSec;
+          }
+          if (dropped !== null && state.prevStatsSample.dropped !== null) {
+            droppedDelta = Math.max(0, dropped - state.prevStatsSample.dropped);
+          }
         }
-        return line;
-      })
-      .join('\r\n');
+      }
+
+      const prevWidth = state.prevStatsSample ? state.prevStatsSample.width : 0;
+      const prevHeight = state.prevStatsSample ? state.prevStatsSample.height : 0;
+      state.prevStatsSample = { bytes, ts, width, height, dropped, decoded, encoded };
+
+      // Re-apply sender bitrate once real 4K vs 1080p dimensions arrive
+      if (state.mode === 'share' && state.qualityPreset === 'max' && (width !== prevWidth || height !== prevHeight) && width > 0) {
+        applySenderParameters();
+      }
+
+      const parts = [];
+      if (width && height) parts.push(`${width}×${height}`);
+      if (fps !== null && isFinite(fps)) parts.push(`${Math.round(fps)} fps`);
+      if (mbps !== null && isFinite(mbps)) parts.push(`${mbps.toFixed(1)} Mbps`);
+      if (dropped !== null) {
+        parts.push(`${dropped} dropped`);
+      } else if (remoteInbound && typeof remoteInbound.packetsLost === 'number') {
+        parts.push(`${Math.max(0, remoteInbound.packetsLost)} lost`);
+      }
+
+      const text = parts.join(' · ');
+
+      if (state.mode === 'receive') {
+        const dropRate = framesDelta > 0 ? droppedDelta / (framesDelta + droppedDelta) : 0;
+        const lowFps = fps !== null && fps > 0 && fps < 20;
+        const sampleStutter = (dropRate > 0.05 && droppedDelta >= 3) || lowFps;
+        state.stutterStreak = sampleStutter ? state.stutterStreak + 1 : 0;
+        state.isStuttering = state.stutterStreak >= 2;
+
+        if (text) {
+          el.receiverStats.textContent = text;
+          el.receiverStats.hidden = false;
+        }
+        el.receiverStutterHint.textContent = 'Playback is stuttering — try Standard or Data saver on the sharing device.';
+        el.receiverStutterHint.hidden = !state.isStuttering;
+        updateReceiverMetaRow();
+
+        sendDataChannelJson({
+          type: 'rx-stats',
+          dropped: dropped !== null ? dropped : 0,
+          stuttering: state.isStuttering,
+          fps: fps !== null && isFinite(fps) ? Math.round(fps) : null,
+        });
+      } else if (state.mode === 'share') {
+        const encoderLimited =
+          videoReport.qualityLimitationReason === 'cpu' ||
+          videoReport.qualityLimitationReason === 'bandwidth';
+        const rxStutter = Boolean(state.lastRxStats && state.lastRxStats.stuttering);
+        const lowTxFps = encoderLimited && fps !== null && fps > 0 && fps < 22;
+        state.stutterStreak = rxStutter || lowTxFps ? state.stutterStreak + 1 : 0;
+        state.isStuttering = rxStutter || state.stutterStreak >= 2;
+
+        if (text) {
+          el.shareStats.textContent = text;
+          el.shareStats.hidden = false;
+        }
+        el.shareStutterHint.hidden = !state.isStuttering || state.qualityPreset === 'saver';
+      }
+    } catch {
+      // Ignore transient stats errors
+    }
   }
 
   function upsertFmtp(str, key, value) {
@@ -1604,13 +2101,18 @@
   }
 
   async function captureDisplayStream() {
+    const preset = getActiveQuality();
+    const videoPrimary = {
+      width: { ideal: preset.width, max: preset.width },
+      height: { ideal: preset.height, max: preset.height },
+      frameRate: { ideal: preset.fps, max: preset.fps },
+    };
+    if (state.qualityPreset === 'max') {
+      videoPrimary.resizeMode = 'none';
+    }
     try {
       return await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: 1920, max: 1920 },
-          height: { ideal: 1080, max: 1080 },
-          frameRate: { ideal: 30, max: 30 },
-        },
+        video: videoPrimary,
         audio: {
           echoCancellation: false,
           noiseSuppression: false,
@@ -1620,7 +2122,7 @@
     } catch (err) {
       if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
         return navigator.mediaDevices.getDisplayMedia({
-          video: { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
+          video: { width: { ideal: preset.width }, height: { ideal: preset.height }, frameRate: { ideal: preset.fps } },
           audio: true,
         });
       }
@@ -1662,24 +2164,204 @@
     sendDataChannelJson({ type: 'meta', ...meta });
   }
 
-  // ===== Photos & Videos =====
+  // ===== Photos, Videos & Any File Transfer =====
   async function handleMediaFilesSelected() {
     const files = Array.from(el.mediaFileInput.files || []);
     if (files.length === 0 || !state.paired) return;
     hideMessage(el.sharePickAlert);
 
-    const videos = files.filter(isVideoFile);
-    const images = files.filter(isImageFile);
+    if (files.length === 1 && isVideoFile(files[0])) {
+      await shareLocalVideoFile(files[0]);
+      return;
+    }
+    const allImages = files.every(isImageFile);
+    if (allImages) {
+      await sharePhotos(files);
+      return;
+    }
+    await sendAnyFiles(files);
+  }
 
-    if (videos.length > 0) {
-      await shareLocalVideoFile(videos[0]);
+  function openAnyFilePicker() {
+    if (!state.paired) return;
+    el.anyFileInput.value = '';
+    el.anyFileInput.click();
+  }
+
+  async function handleAnyFilesSelected() {
+    const files = Array.from(el.anyFileInput.files || []);
+    if (files.length === 0 || !state.paired) return;
+    await sendAnyFiles(files);
+  }
+
+  function openFilesPanel() {
+    renderFilesList();
+    hideMessage(el.filesPanelAlert);
+    el.filesPanel.hidden = false;
+    clearControlsHideTimer();
+    el.receiverStage.classList.remove('cursor-hidden');
+  }
+
+  function closeFilesPanel() {
+    el.filesPanel.hidden = true;
+    hideMessage(el.filesPanelAlert);
+    if (state.mode === 'receive' && isStageMediaVisible()) {
+      wakeReceiverControls();
+    }
+  }
+
+  function addSavedFile({ id, name, size, mimeType, url, direction }) {
+    const entry = {
+      id: id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: name || 'file',
+      size: Number(size) || 0,
+      mimeType: mimeType || 'application/octet-stream',
+      url,
+      direction: direction === 'sent' ? 'sent' : 'received',
+    };
+    state.savedFiles.push(entry);
+    while (state.savedFiles.length > MAX_SAVED_FILES) {
+      const evicted = state.savedFiles.shift();
+      if (evicted) {
+        const photoIdx = state.receivedPhotos.findIndex((p) => p.url === evicted.url);
+        if (photoIdx >= 0) state.receivedPhotos.splice(photoIdx, 1);
+        URL.revokeObjectURL(evicted.url);
+      }
+    }
+    updateFilesButtons();
+    renderFilesList();
+    return entry;
+  }
+
+  function clearSavedFiles() {
+    for (const f of state.savedFiles) {
+      URL.revokeObjectURL(f.url);
+    }
+    state.savedFiles = [];
+    state.receivedPhotos = [];
+    state.currentPhotoIndex = -1;
+    state.receivedVideoUrl = null;
+    updateFilesButtons();
+    renderFilesList();
+  }
+
+  function updateFilesButtons() {
+    const count = state.savedFiles.length;
+    const label = count > 0 ? `Files (${count})` : 'Files';
+    el.btnStageFiles.textContent = label;
+    el.btnReceiveLobbyFiles.textContent = label;
+    el.btnReceiveLobbyFiles.hidden = count === 0;
+    el.btnSharePickFiles.textContent = label;
+    el.btnSharePickFiles.hidden = count === 0;
+    el.btnShareLiveFiles.textContent = label;
+    el.btnShareLiveFiles.hidden = count === 0;
+    el.btnPanelClearFiles.hidden = count === 0;
+    if (state.mode === 'receive') {
+      el.receiveLobbyFileActions.hidden = !state.paired && count === 0;
+    }
+  }
+
+  function sanitizeDownloadName(name) {
+    const cleaned = String(name || 'file').replace(/[\r\n"\\/:*?<>|]+/g, '_').trim();
+    return cleaned.slice(0, 180) || 'file';
+  }
+
+  function renderFilesList() {
+    const list = el.filesList;
+    list.textContent = '';
+    if (state.savedFiles.length === 0) {
+      el.filesEmpty.hidden = false;
+      list.hidden = true;
       return;
     }
-    if (images.length > 0) {
-      await sharePhotos(images);
+    el.filesEmpty.hidden = true;
+    list.hidden = false;
+
+    for (let i = state.savedFiles.length - 1; i >= 0; i -= 1) {
+      const f = state.savedFiles[i];
+      const li = document.createElement('li');
+      li.className = 'file-row';
+
+      const meta = document.createElement('div');
+      meta.className = 'file-meta';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'file-name';
+      nameEl.textContent = f.name;
+
+      const detailEl = document.createElement('span');
+      detailEl.className = 'file-detail';
+      const dirLabel = f.direction === 'sent' ? 'Sent' : 'Received';
+      detailEl.textContent = `${dirLabel} · ${formatBytes(f.size)}`;
+
+      meta.appendChild(nameEl);
+      meta.appendChild(detailEl);
+
+      const link = document.createElement('a');
+      link.className = 'btn btn-primary btn-download';
+      link.href = f.url;
+      link.download = sanitizeDownloadName(f.name);
+      link.textContent = 'Download';
+
+      li.appendChild(meta);
+      li.appendChild(link);
+      list.appendChild(li);
+    }
+  }
+
+  function showTransferProgress(pct, labelText) {
+    el.panelTransferBox.hidden = false;
+    el.panelTransferLabel.textContent = labelText;
+    updateProgress(el.panelProgressBar, el.panelProgressFill, pct);
+  }
+
+  function hideTransferProgress() {
+    el.panelTransferBox.hidden = true;
+  }
+
+  async function sendAnyFiles(files) {
+    if (state.sendingFile) {
+      showMessage(el.filesPanelAlert, 'Wait for the current file transfer to finish.');
+      openFilesPanel();
       return;
     }
-    showMessage(el.sharePickAlert, 'Please choose a photo or video.');
+    const ready = await waitForDataChannel(12000);
+    if (!ready) {
+      const msg = 'Still connecting. Wait a moment and try again.';
+      if (!el.filesPanel.hidden) showMessage(el.filesPanelAlert, msg);
+      else if (state.mode === 'share') showShareActiveMessage(msg);
+      else showMessage(el.receiveAlert, msg);
+      return;
+    }
+
+    openFilesPanel();
+    hideMessage(el.filesPanelAlert);
+
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      if (file.size > LARGE_VIDEO_BYTES) {
+        showMessage(
+          el.filesPanelAlert,
+          `${file.name} is ${formatBytes(file.size)}. Very large files may exceed memory on a phone or TV.`
+        );
+      }
+      const prefix = files.length > 1 ? `Sending (${i + 1}/${files.length}) ${file.name}` : `Sending ${file.name}`;
+      const ok = await sendFileChunks(file, 'file', (pct) => {
+        showTransferProgress(pct, `${prefix}… ${pct}%`);
+      });
+      if (!ok) {
+        hideTransferProgress();
+        return;
+      }
+      addSavedFile({
+        name: file.name || 'file',
+        size: file.size,
+        mimeType: file.type || guessMimeType(file.name, 'file'),
+        url: URL.createObjectURL(file),
+        direction: 'sent',
+      });
+    }
+    hideTransferProgress();
   }
 
   async function shareLocalVideoFile(file) {
@@ -1909,16 +2591,18 @@
 
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let cancelled = false;
+    state.sendingFile = true;
     state.activeTransferCancel = () => {
       cancelled = true;
       sendDataChannelJson({ type: 'file-cancel', id });
     };
 
+    const defaultName = kind === 'image' ? 'photo' : kind === 'video' ? 'video' : 'file';
     sendDataChannelJson({
       type: 'file-start',
       id,
       kind,
-      name: file.name || (kind === 'image' ? 'photo' : 'video'),
+      name: file.name || defaultName,
       mimeType: file.type || guessMimeType(file.name, kind),
       size: file.size,
     });
@@ -1938,11 +2622,26 @@
         onProgress(pct);
       }
       sendDataChannelJson({ type: 'file-end', id });
+      if (kind !== 'file') {
+        addSavedFile({
+          id,
+          name: file.name || defaultName,
+          size: file.size,
+          mimeType: file.type || guessMimeType(file.name, kind),
+          url: URL.createObjectURL(file),
+          direction: 'sent',
+        });
+      }
       return true;
     } catch {
-      if (!cancelled) showMessage(el.shareLiveAlert, 'Could not finish sending. Please try again.');
+      if (!cancelled) {
+        const msg = 'Could not finish sending. Please try again.';
+        if (!el.filesPanel.hidden) showMessage(el.filesPanelAlert, msg);
+        else showMessage(el.shareLiveAlert, msg);
+      }
       return false;
     } finally {
+      state.sendingFile = false;
       state.activeTransferCancel = null;
     }
   }
@@ -2057,7 +2756,13 @@
     state.shareKind = 'idle';
     state.shareLabel = '';
     state.localHasAudio = false;
+    state.lastRxStats = null;
+    state.prevStatsSample = null;
+    state.stutterStreak = 0;
+    state.isStuttering = false;
     el.shareTransferBox.hidden = true;
+    el.shareStats.hidden = true;
+    el.shareStutterHint.hidden = true;
 
     if (state.paired) {
       showShareStep('pick');
@@ -2138,14 +2843,24 @@
     return s.getAudioTracks().some((t) => t.readyState === 'live');
   }
 
+  function updateReceiverMetaRow() {
+    const anyVisible =
+      !el.receiverStats.hidden ||
+      !el.receiverNoAudio.hidden ||
+      !el.receiverStutterHint.hidden;
+    el.receiverMetaRow.hidden = !anyVisible;
+  }
+
   function updateReceiverAudioWarning() {
     if (!isShowingVideo()) {
       el.receiverNoAudio.hidden = true;
+      updateReceiverMetaRow();
       return;
     }
     const hasAudio = hasActiveRemoteAudio(state.remoteStream);
     el.receiverNoAudio.hidden = hasAudio;
     el.btnStageMute.hidden = !hasAudio;
+    updateReceiverMetaRow();
   }
 
   async function attemptAutoplay(hasAudio) {
@@ -2180,7 +2895,7 @@
   function showAutoplayOverlay(label) {
     el.btnOverlayPlay.textContent = label;
     el.autoplayOverlay.hidden = false;
-    wakeReceiverControls();
+    el.tapFullscreenOverlay.hidden = true;
     setTimeout(() => {
       if (!el.autoplayOverlay.hidden) el.btnOverlayPlay.focus();
     }, 30);
@@ -2194,7 +2909,7 @@
       await el.remoteVideo.play();
       el.autoplayOverlay.hidden = true;
       updateReceiverButtons();
-      wakeReceiverControls();
+      updateTapFullscreenPrompt();
     } catch {
       showLiveAlert('Press Play again to start.');
     }
@@ -2245,19 +2960,35 @@
       return;
     }
 
+    if (msg.type === 'rx-codecs' && state.mode === 'share' && Array.isArray(msg.mimes)) {
+      state.peerVideoMimeTypes = msg.mimes;
+      return;
+    }
+
+    if (msg.type === 'rx-stats' && state.mode === 'share') {
+      state.lastRxStats = msg;
+      return;
+    }
+
     if (msg.type === 'file-start') {
+      const defaultName = msg.kind === 'image' ? 'photo' : msg.kind === 'video' ? 'video' : 'file';
+      const defaultMime = msg.kind === 'image' ? 'image/jpeg' : msg.kind === 'video' ? 'video/mp4' : 'application/octet-stream';
       state.incomingFile = {
         id: msg.id,
-        kind: msg.kind,
-        name: msg.name || (msg.kind === 'image' ? 'photo' : 'video'),
-        mimeType: msg.mimeType || (msg.kind === 'image' ? 'image/jpeg' : 'video/mp4'),
+        kind: msg.kind || 'file',
+        name: msg.name || defaultName,
+        mimeType: msg.mimeType || defaultMime,
         size: Number(msg.size) || 0,
         received: 0,
         chunks: [],
       };
-      el.receiveTransferBox.hidden = false;
-      updateProgress(el.receiveProgressBar, el.receiveProgressFill, 0);
-      el.receiveTransferLabel.textContent = 'Receiving file… 0%';
+      const label = `Receiving ${state.incomingFile.name}… 0%`;
+      if (state.mode === 'receive') {
+        el.receiveTransferBox.hidden = false;
+        updateProgress(el.receiveProgressBar, el.receiveProgressFill, 0);
+        el.receiveTransferLabel.textContent = label;
+      }
+      showTransferProgress(0, label);
       return;
     }
 
@@ -2265,6 +2996,7 @@
       if (state.incomingFile && state.incomingFile.id === msg.id) {
         state.incomingFile = null;
         el.receiveTransferBox.hidden = true;
+        hideTransferProgress();
       }
       return;
     }
@@ -2274,20 +3006,29 @@
       if (!f || f.id !== msg.id) return;
       state.incomingFile = null;
       el.receiveTransferBox.hidden = true;
+      hideTransferProgress();
 
-      const url = URL.createObjectURL(new Blob(f.chunks, { type: f.mimeType }));
-      if (f.kind === 'image') {
+      const blob = new Blob(f.chunks, { type: f.mimeType || 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      addSavedFile({
+        id: f.id,
+        name: f.name,
+        size: f.size || blob.size,
+        mimeType: f.mimeType,
+        url,
+        direction: 'received',
+      });
+
+      if (state.mode === 'receive' && f.kind === 'image') {
         state.receivedPhotos.push({ url, name: f.name });
         if (state.receivedPhotos.length > MAX_RECEIVED_PHOTOS) {
-          const evicted = state.receivedPhotos.shift();
-          if (evicted) URL.revokeObjectURL(evicted.url);
+          state.receivedPhotos.shift();
         }
         state.currentPhotoIndex = state.receivedPhotos.length - 1;
         state.remoteStreamKind = 'photo';
         el.remotePhoto.src = url;
         showReceiverPhotoStage();
-      } else if (f.kind === 'video') {
-        if (state.receivedVideoUrl) URL.revokeObjectURL(state.receivedVideoUrl);
+      } else if (state.mode === 'receive' && f.kind === 'video') {
         state.receivedVideoUrl = url;
         state.remoteStreamKind = 'video-transfer';
         state.expectedHasAudio = true;
@@ -2296,6 +3037,11 @@
         showReceiverVideoStage();
         updateReceiverAudioWarning();
         attemptAutoplay(true);
+      } else if (state.mode === 'receive' && isStageMediaVisible()) {
+        // Briefly wake controls so the updated Files (N) button is visible without blocking the video
+        wakeReceiverControls();
+      } else if (state.mode === 'share') {
+        openFilesPanel();
       }
     }
   }
@@ -2307,8 +3053,12 @@
     f.chunks.push(chunk);
     f.received += chunk.byteLength || chunk.size || 0;
     const pct = f.size > 0 ? Math.min(100, Math.round((f.received / f.size) * 100)) : 100;
-    updateProgress(el.receiveProgressBar, el.receiveProgressFill, pct);
-    el.receiveTransferLabel.textContent = `Receiving file… ${pct}%`;
+    const label = `Receiving ${f.name}… ${pct}%`;
+    if (state.mode === 'receive') {
+      updateProgress(el.receiveProgressBar, el.receiveProgressFill, pct);
+      el.receiveTransferLabel.textContent = label;
+    }
+    showTransferProgress(pct, label);
   }
 
   function updatePhotoControls() {
@@ -2331,11 +3081,11 @@
     updatePhotoControls();
   }
 
-  // ===== Display Mode (Fill / Stretch / Fit), Viewport Auto-Fit & Saved TV Zoom =====
+  // ===== Display Mode (Fill / Crop / Original shape) & Viewport Auto-Fit =====
   function loadSavedFitMode() {
     try {
-      const raw = localStorage.getItem(FIT_MODE_STORAGE_KEY);
-      if (FIT_MODES.includes(raw)) return raw;
+      const raw = localStorage.getItem(DISPLAY_MODE_STORAGE_KEY);
+      if (DISPLAY_MODES.includes(raw)) return raw;
     } catch {
       // Ignore storage errors on restricted TV/private browsers
     }
@@ -2344,14 +3094,14 @@
 
   function saveFitMode(mode) {
     try {
-      localStorage.setItem(FIT_MODE_STORAGE_KEY, mode);
+      localStorage.setItem(DISPLAY_MODE_STORAGE_KEY, mode);
     } catch {
       // Ignore storage errors
     }
   }
 
   function setFitMode(mode) {
-    if (!FIT_MODES.includes(mode)) return;
+    if (!DISPLAY_MODES.includes(mode)) return;
     state.fitMode = mode;
     saveFitMode(mode);
     applyFitMode();
@@ -2365,7 +3115,7 @@
         return Math.round(raw / ZOOM_STEP) * ZOOM_STEP;
       }
     } catch {
-      // Ignore storage errors on restricted TV/private browsers
+      // ignore
     }
     return 100;
   }
@@ -2374,7 +3124,7 @@
     try {
       localStorage.setItem(ZOOM_STORAGE_KEY, String(pct));
     } catch {
-      // Ignore storage errors
+      // ignore
     }
   }
 
@@ -2392,9 +3142,12 @@
 
   function applyZoom() {
     const pct = state.zoomPercent;
-    const transform = pct === 100 ? '' : `scale(${(pct / 100).toFixed(2)})`;
-    el.remoteVideo.style.transform = transform;
-    el.remotePhoto.style.transform = transform;
+    const transform = pct === 100 ? 'none' : `scale(${(pct / 100).toFixed(2)})`;
+    const mediaEls = [el.remoteVideo, el.remotePhoto];
+    for (const media of mediaEls) {
+      media.style.setProperty('transform', transform, 'important');
+      media.style.setProperty('transform-origin', 'center center', 'important');
+    }
     el.btnZoomReset.textContent = `Zoom ${pct}%`;
     el.btnZoomOut.disabled = pct <= ZOOM_MIN;
     el.btnZoomIn.disabled = pct >= ZOOM_MAX;
@@ -2410,7 +3163,6 @@
   function handleOrientationChange() {
     handleViewportChange();
     if (state.orientationTimer) clearTimeout(state.orientationTimer);
-    // Mobile and TV browsers often update viewport size slightly after orientationchange fires
     state.orientationTimer = setTimeout(() => {
       state.orientationTimer = null;
       handleViewportChange();
@@ -2430,7 +3182,6 @@
       return;
     }
     if (getFullscreenElement()) {
-      // Let native fullscreen CSS (position: fixed; 100vw x 100dvh) own dimensions without stale offsets
       clearStageViewportStyles();
       return;
     }
@@ -2461,20 +3212,35 @@
   }
 
   function applyFitMode() {
-    const mode = FIT_MODES.includes(state.fitMode) ? state.fitMode : 'fill';
-    const cssFit = FIT_MODE_CSS[mode];
+    const mode = DISPLAY_MODES.includes(state.fitMode) ? state.fitMode : 'fill';
+    const cssFit = DISPLAY_MODE_CSS[mode];
     const mediaEls = [el.remoteVideo, el.remotePhoto];
     for (const media of mediaEls) {
-      media.classList.remove('mode-fill', 'mode-stretch', 'mode-fit');
+      media.classList.remove('mode-fill', 'mode-crop', 'mode-original');
       media.classList.add(`mode-${mode}`);
-      media.style.objectFit = cssFit;
+      media.style.setProperty('object-fit', cssFit, 'important');
     }
     el.btnModeFill.classList.toggle('btn-mode-active', mode === 'fill');
-    el.btnModeStretch.classList.toggle('btn-mode-active', mode === 'stretch');
-    el.btnModeFit.classList.toggle('btn-mode-active', mode === 'fit');
+    el.btnModeCrop.classList.toggle('btn-mode-active', mode === 'crop');
+    el.btnModeOriginal.classList.toggle('btn-mode-active', mode === 'original');
     el.btnModeFill.setAttribute('aria-pressed', String(mode === 'fill'));
-    el.btnModeStretch.setAttribute('aria-pressed', String(mode === 'stretch'));
-    el.btnModeFit.setAttribute('aria-pressed', String(mode === 'fit'));
+    el.btnModeCrop.setAttribute('aria-pressed', String(mode === 'crop'));
+    el.btnModeOriginal.setAttribute('aria-pressed', String(mode === 'original'));
+  }
+
+  function updateTapFullscreenPrompt() {
+    const shouldShow =
+      isStageMediaVisible() &&
+      el.autoplayOverlay.hidden &&
+      !state.tapFullscreenDismissed &&
+      !getFullscreenElement();
+    el.tapFullscreenOverlay.hidden = !shouldShow;
+  }
+
+  function handleTapFullscreen() {
+    state.tapFullscreenDismissed = true;
+    el.tapFullscreenOverlay.hidden = true;
+    enterFullscreen();
   }
 
   // ===== Controls Auto-Hide (instant, no animation) =====
@@ -2488,10 +3254,11 @@
     clearControlsHideTimer();
 
     if (!el.autoplayOverlay.hidden) return;
+    if (!el.filesPanel.hidden) return;
     if (isShowingVideo() && el.remoteVideo.paused) return;
 
     state.controlsHideTimer = setTimeout(() => {
-      if (isStageMediaVisible() && el.autoplayOverlay.hidden) {
+      if (isStageMediaVisible() && el.autoplayOverlay.hidden && el.filesPanel.hidden) {
         if (!isShowingVideo() || !el.remoteVideo.paused) {
           el.receiverControls.hidden = true;
           el.photoControls.hidden = true;
@@ -2519,11 +3286,7 @@
     );
   }
 
-  function toggleFullscreen() {
-    if (getFullscreenElement()) {
-      exitFullscreenIfActive();
-      return;
-    }
+  function enterFullscreen() {
     const target = el.receiverStage;
     const req =
       target.requestFullscreen ||
@@ -2536,6 +3299,16 @@
     } else {
       tryVideoFullscreenFallback();
     }
+  }
+
+  function toggleFullscreen() {
+    if (getFullscreenElement()) {
+      exitFullscreenIfActive();
+      return;
+    }
+    state.tapFullscreenDismissed = true;
+    el.tapFullscreenOverlay.hidden = true;
+    enterFullscreen();
   }
 
   function tryVideoFullscreenFallback() {
@@ -2557,6 +3330,10 @@
   function updateFullscreenButton() {
     const isFs = Boolean(getFullscreenElement());
     el.btnStageFullscreen.textContent = isFs ? 'Exit full screen' : 'Full screen';
+    if (isFs) {
+      state.tapFullscreenDismissed = true;
+      el.tapFullscreenOverlay.hidden = true;
+    }
     applyFitMode();
     applyZoom();
     syncStageViewport();

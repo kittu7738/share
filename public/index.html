@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark">
   <title>ScreenBeam</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=3">
 </head>
 <body>
   <div id="app" class="app">
@@ -62,19 +62,22 @@
             <button id="btn-new-code" class="btn btn-primary btn-large" type="button" hidden>
               Get a new code
             </button>
+            <div id="receive-lobby-file-actions" class="inline-actions" hidden>
+              <button id="btn-receive-send-file" class="btn btn-secondary" type="button">Send file</button>
+              <button id="btn-receive-lobby-files" class="btn btn-secondary" type="button" hidden>Files (0)</button>
+            </div>
             <button id="btn-receive-kick" class="btn btn-danger btn-large" type="button" hidden>
               Disconnect
             </button>
           </div>
         </div>
 
-        <!-- Warning when stream has no audio -->
-        <div id="receiver-no-audio" class="stage-notice" role="status" aria-live="polite" hidden>
-          No audio captured — video only.
+        <!-- Shown when stream starts until tapped or full screen is entered -->
+        <div id="tap-fullscreen-overlay" class="tap-fullscreen-overlay" hidden>
+          <button id="btn-tap-fullscreen" class="btn btn-primary btn-giant" type="button">
+            Tap for full screen
+          </button>
         </div>
-
-        <!-- Connection interruption notice -->
-        <div id="receiver-live-alert" class="stage-notice stage-notice-plain" role="status" aria-live="polite" hidden></div>
 
         <!-- Autoplay / Unmute button -->
         <div id="autoplay-overlay" class="autoplay-overlay" hidden>
@@ -90,22 +93,30 @@
           <button id="btn-photo-next" class="btn btn-secondary" type="button" hidden>Next</button>
         </div>
 
-        <!-- Simple playback controls -->
+        <!-- Controls: shown only when mouse or remote is used, hidden after 3s -->
         <div id="receiver-controls" class="receiver-controls" hidden>
-          <button id="btn-stage-play" class="btn btn-secondary" type="button">Pause</button>
-          <button id="btn-stage-mute" class="btn btn-secondary" type="button">Mute</button>
-          <div class="mode-control" role="group" aria-label="Display mode">
-            <button id="btn-mode-fill" class="btn btn-secondary btn-mode btn-mode-active" type="button" aria-pressed="true">Fill</button>
-            <button id="btn-mode-stretch" class="btn btn-secondary btn-mode" type="button" aria-pressed="false">Stretch</button>
-            <button id="btn-mode-fit" class="btn btn-secondary btn-mode" type="button" aria-pressed="false">Fit</button>
+          <div id="receiver-meta-row" class="controls-meta-row" hidden>
+            <span id="receiver-stats" class="stats-text" hidden></span>
+            <span id="receiver-no-audio" class="meta-warn" role="status" aria-live="polite" hidden>No audio captured — video only.</span>
+            <span id="receiver-stutter-hint" class="meta-warn" role="status" aria-live="polite" hidden>Playback is stuttering — try Standard or Data saver on the sharing device.</span>
           </div>
-          <div class="zoom-control" role="group" aria-label="Screen zoom">
-            <button id="btn-zoom-out" class="btn btn-secondary btn-zoom" type="button" aria-label="Zoom out">&minus;</button>
-            <button id="btn-zoom-reset" class="btn btn-secondary btn-zoom-label" type="button" aria-label="Reset zoom to 100%">Zoom 100%</button>
-            <button id="btn-zoom-in" class="btn btn-secondary btn-zoom" type="button" aria-label="Zoom in">+</button>
+          <div class="controls-button-row">
+            <button id="btn-stage-play" class="btn btn-secondary" type="button">Pause</button>
+            <button id="btn-stage-mute" class="btn btn-secondary" type="button">Mute</button>
+            <div class="mode-control" role="group" aria-label="Display mode">
+              <button id="btn-mode-fill" class="btn btn-secondary btn-mode btn-mode-active" type="button" aria-pressed="true">Fill</button>
+              <button id="btn-mode-crop" class="btn btn-secondary btn-mode" type="button" aria-pressed="false">Crop</button>
+              <button id="btn-mode-original" class="btn btn-secondary btn-mode" type="button" aria-pressed="false">Original shape</button>
+            </div>
+            <div class="zoom-control" role="group" aria-label="Screen zoom">
+              <button id="btn-zoom-out" class="btn btn-secondary btn-zoom" type="button" aria-label="Zoom out">&minus;</button>
+              <button id="btn-zoom-reset" class="btn btn-secondary btn-zoom-label" type="button" aria-label="Reset zoom to 100%">Zoom 100%</button>
+              <button id="btn-zoom-in" class="btn btn-secondary btn-zoom" type="button" aria-label="Zoom in">+</button>
+            </div>
+            <button id="btn-stage-fullscreen" class="btn btn-primary btn-stage-fs" type="button">Full screen</button>
+            <button id="btn-stage-files" class="btn btn-secondary" type="button">Files</button>
+            <button id="btn-stage-stop" class="btn btn-danger" type="button">Stop</button>
           </div>
-          <button id="btn-stage-fullscreen" class="btn btn-primary btn-large btn-stage-fs" type="button">Full screen</button>
-          <button id="btn-stage-stop" class="btn btn-danger" type="button">Stop</button>
         </div>
       </div>
     </section>
@@ -147,6 +158,13 @@
           </p>
           <p id="share-pick-alert" class="message-box message-error" role="alert" hidden></p>
 
+          <div id="pick-quality-group" class="quality-group" role="group" aria-label="Quality">
+            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-quality="max" aria-pressed="true">Maximum quality</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-quality="standard" aria-pressed="false">Standard</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-quality="saver" aria-pressed="false">Data saver</button>
+          </div>
+          <p id="pick-quality-desc" class="hint-line">Native up to 4K, ideally 60 fps.</p>
+
           <button id="btn-start-screen" class="btn btn-primary btn-large btn-full" type="button">
             Choose screen
           </button>
@@ -156,9 +174,12 @@
           </p>
 
           <button id="btn-pick-media" class="btn btn-text" type="button">
-            Send a photo or video instead
+            Send a photo, video, or file instead
           </button>
-          <input id="media-file-input" type="file" accept="image/*,video/*" multiple hidden>
+          <button id="btn-share-pick-files" class="btn btn-secondary" type="button" hidden>
+            Files (0)
+          </button>
+          <input id="media-file-input" type="file" multiple hidden>
         </section>
 
         <!-- Step 3: Sharing -->
@@ -169,6 +190,17 @@
 
           <video id="local-preview" class="preview-media" muted playsinline autoplay hidden></video>
           <img id="local-photo-preview" class="preview-media" alt="Selected photo" hidden>
+
+          <div id="share-quality-group" class="quality-group" role="group" aria-label="Quality">
+            <button class="btn btn-secondary btn-quality btn-mode-active" type="button" data-quality="max" aria-pressed="true">Maximum quality</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-quality="standard" aria-pressed="false">Standard</button>
+            <button class="btn btn-secondary btn-quality" type="button" data-quality="saver" aria-pressed="false">Data saver</button>
+          </div>
+
+          <p id="share-stats" class="stats-text" hidden></p>
+          <p id="share-stutter-hint" class="status-line warn-text" role="status" aria-live="polite" hidden>
+            Playback is stuttering — try Standard or Data saver.
+          </p>
 
           <div id="local-video-controls" class="video-controls" hidden>
             <button id="btn-local-play" class="btn btn-secondary" type="button">Pause</button>
@@ -183,6 +215,11 @@
             </div>
           </div>
 
+          <div class="inline-actions">
+            <button id="btn-share-send-file" class="btn btn-secondary" type="button">Send file</button>
+            <button id="btn-share-live-files" class="btn btn-secondary" type="button" hidden>Files (0)</button>
+          </div>
+
           <button id="btn-stop-sharing" class="btn btn-danger btn-large btn-full" type="button">
             Stop sharing
           </button>
@@ -190,8 +227,36 @@
       </div>
     </main>
 
+    <!-- Shared any-file input & downloadable files panel (works from any device) -->
+    <input id="any-file-input" type="file" multiple hidden>
+
+    <div id="files-panel" class="files-panel" role="dialog" aria-modal="true" aria-labelledby="files-panel-title" hidden>
+      <div class="files-panel-inner">
+        <div class="files-panel-header">
+          <h2 id="files-panel-title" class="files-panel-title">Files</h2>
+          <div class="inline-actions">
+            <button id="btn-panel-send-file" class="btn btn-primary" type="button">Send file</button>
+            <button id="btn-panel-clear-files" class="btn btn-secondary" type="button" hidden>Clear</button>
+            <button id="btn-panel-close-files" class="btn btn-secondary" type="button">Close</button>
+          </div>
+        </div>
+
+        <p id="files-panel-alert" class="message-box message-error" role="alert" hidden></p>
+
+        <div id="panel-transfer-box" class="transfer-box" hidden>
+          <p id="panel-transfer-label" class="status-line">Transferring…</p>
+          <div id="panel-progress-bar" class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <div id="panel-progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <p id="files-empty" class="status-line">No files yet. Click "Send file" to send any file to the other device.</p>
+        <ul id="files-list" class="files-list" hidden></ul>
+      </div>
+    </div>
+
   </div>
 
-  <script src="/app.js" defer></script>
+  <script src="/app.js?v=3" defer></script>
 </body>
 </html>

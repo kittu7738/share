@@ -142,6 +142,7 @@
     btnZoomReset: $('btn-zoom-reset'),
     btnZoomIn: $('btn-zoom-in'),
     btnStageFullscreen: $('btn-stage-fullscreen'),
+    btnStageDownload: $('btn-stage-download'),
     btnStageFiles: $('btn-stage-files'),
     btnStageStop: $('btn-stage-stop'),
 
@@ -1163,6 +1164,7 @@
     el.receiverControls.hidden = true;
     el.btnStagePlay.hidden = false;
     el.btnStageMute.hidden = false;
+    updateStageDownloadButton();
     applyFitMode();
     applyZoom();
     syncStageViewport();
@@ -1185,6 +1187,7 @@
     el.receiverControls.hidden = true;
     el.btnStagePlay.hidden = true;
     el.btnStageMute.hidden = true;
+    updateStageDownloadButton();
     applyFitMode();
     applyZoom();
     syncStageViewport();
@@ -1224,6 +1227,7 @@
     el.tapFullscreenOverlay.hidden = true;
     el.autoplayOverlay.hidden = true;
     el.photoControls.hidden = true;
+    el.btnStageDownload.hidden = true;
     state.tapFullscreenDismissed = false;
     state.prevStatsSample = null;
     state.stutterStreak = 0;
@@ -2245,6 +2249,28 @@
     renderFilesList();
   }
 
+  function updateStageDownloadButton() {
+    if (state.mode !== 'receive') {
+      el.btnStageDownload.hidden = true;
+      return;
+    }
+    if (state.remoteStreamKind === 'photo' && state.receivedPhotos[state.currentPhotoIndex]) {
+      const p = state.receivedPhotos[state.currentPhotoIndex];
+      el.btnStageDownload.href = p.url;
+      el.btnStageDownload.download = sanitizeDownloadName(p.name);
+      el.btnStageDownload.hidden = false;
+      return;
+    }
+    if (state.remoteStreamKind === 'video-transfer' && state.receivedVideoUrl) {
+      const f = state.savedFiles.find((item) => item.url === state.receivedVideoUrl);
+      el.btnStageDownload.href = state.receivedVideoUrl;
+      el.btnStageDownload.download = sanitizeDownloadName(f ? f.name : 'video.mp4');
+      el.btnStageDownload.hidden = false;
+      return;
+    }
+    el.btnStageDownload.hidden = true;
+  }
+
   function updateFilesButtons() {
     const count = state.savedFiles.length;
     const label = count > 0 ? `Files (${count})` : 'Files';
@@ -2259,6 +2285,7 @@
     if (state.mode === 'receive') {
       el.receiveLobbyFileActions.hidden = !state.paired && count === 0;
     }
+    updateStageDownloadButton();
   }
 
   function sanitizeDownloadName(name) {
@@ -3028,6 +3055,7 @@
         state.remoteStreamKind = 'photo';
         el.remotePhoto.src = url;
         showReceiverPhotoStage();
+        wakeReceiverControls();
       } else if (state.mode === 'receive' && f.kind === 'video') {
         state.receivedVideoUrl = url;
         state.remoteStreamKind = 'video-transfer';
@@ -3037,10 +3065,9 @@
         showReceiverVideoStage();
         updateReceiverAudioWarning();
         attemptAutoplay(true);
-      } else if (state.mode === 'receive' && isStageMediaVisible()) {
-        // Briefly wake controls so the updated Files (N) button is visible without blocking the video
         wakeReceiverControls();
-      } else if (state.mode === 'share') {
+      } else {
+        // Any generic file (PDF, ZIP, docs, audio, etc.): open the Files panel on BOTH receiver and sender so the Download button is immediately visible
         openFilesPanel();
       }
     }
@@ -3079,6 +3106,7 @@
     state.currentPhotoIndex = (state.currentPhotoIndex + delta + total) % total;
     el.remotePhoto.src = state.receivedPhotos[state.currentPhotoIndex].url;
     updatePhotoControls();
+    updateStageDownloadButton();
   }
 
   // ===== Display Mode (Fill / Crop / Original shape) & Viewport Auto-Fit =====

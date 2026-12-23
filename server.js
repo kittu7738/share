@@ -959,7 +959,7 @@ function buildIceServers(env) {
       hasTurn = true;
     } else {
       iceServers.push({ urls: turnUrls });
-      hasTurn = true;
+      hasTurn = false;
     }
   }
 

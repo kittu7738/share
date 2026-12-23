@@ -217,6 +217,7 @@
     wsPingTimer: null,
     wsSlowTimer: null,
     configLoaded: false,
+    configPromise: null,
     configRetryTimer: null,
     configRetryAttempt: 0,
     configSlowTimer: null,
@@ -238,6 +239,7 @@
     dc: null,
     pendingCandidates: [],
     offerChain: Promise.resolve(),
+    signalChain: Promise.resolve(),
     iceRestartAttempts: 0,
     iceDisconnectTimer: null,
     peerVideoMimeTypes: null,
@@ -261,6 +263,7 @@
     localHasAudio: false,
     isSeeking: false,
     activeTransferCancel: null,
+    activeTransferKind: null,
 
     // Receiver media
     remoteStream: null,
@@ -357,7 +360,8 @@
     updateWakingBanner();
   }
 
-  async function loadConfig() {
+  function loadConfig() {
+    if (state.configPromise) return state.configPromise;
     if (state.configRetryTimer) {
       clearTimeout(state.configRetryTimer);
       state.configRetryTimer = null;
@@ -372,38 +376,55 @@
       }, 2500);
     }
 
-    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
-    try {
-      const res = await fetch('/api/config', {
-        cache: 'no-store',
-        signal: ctrl ? ctrl.signal : undefined,
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-        state.iceServers = data.iceServers;
-      }
-      state.hasTurn = Boolean(data.hasTurn);
-      state.configLoaded = true;
-      state.configRetryAttempt = 0;
-      state.configWaking = false;
-      if (state.configSlowTimer) {
-        clearTimeout(state.configSlowTimer);
-        state.configSlowTimer = null;
-      }
-      updateWakingBanner();
-    } catch {
-      if (!state.wsConnected && !isStageMediaVisible()) {
-        state.configWaking = true;
+    const promise = (async () => {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+      try {
+        const res = await fetch('/api/config', {
+          cache: 'no-store',
+          signal: ctrl ? ctrl.signal : undefined,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+          state.iceServers = data.iceServers;
+        }
+        state.hasTurn = Boolean(data.hasTurn);
+        state.configLoaded = true;
+        state.configRetryAttempt = 0;
+        state.configWaking = false;
+        if (state.configSlowTimer) {
+          clearTimeout(state.configSlowTimer);
+          state.configSlowTimer = null;
+        }
         updateWakingBanner();
+      } catch {
+        if (!state.wsConnected && !isStageMediaVisible()) {
+          state.configWaking = true;
+          updateWakingBanner();
+        }
+        state.configRetryAttempt += 1;
+        const delay = Math.min(5000, 1500 + state.configRetryAttempt * 1000);
+        state.configRetryTimer = setTimeout(loadConfig, delay);
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
-      state.configRetryAttempt += 1;
-      const delay = Math.min(5000, 1500 + state.configRetryAttempt * 1000);
-      state.configRetryTimer = setTimeout(loadConfig, delay);
-    } finally {
-      if (timeoutId) clearTimeout(timeoutId);
-    }
+    })().finally(() => {
+      if (state.configPromise === promise) {
+        state.configPromise = null;
+      }
+    });
+    state.configPromise = promise;
+    return promise;
+  }
+
+  async function waitForConfig(timeoutMs = 2500) {
+    if (state.configLoaded) return;
+    const pending = state.configPromise || loadConfig();
+    await Promise.race([
+      pending.catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
   }
 
   // ===== Events =====
@@ -614,7 +635,7 @@
   }
 
   function cleanupAll() {
-    stopLocalMedia({ notify: false });
+    stopLocalMedia({ notify: false, cancelAllFiles: true });
     closePeerConnection();
     clearExpiryTimer();
     clearControlsHideTimer();
@@ -986,7 +1007,12 @@
     el.receiveLobbyFileActions.hidden = false;
     updateFilesButtons();
     hideMessage(el.receiveAlert);
-    ensurePeerConnection();
+    const code = state.roomCode;
+    waitForConfig().then(() => {
+      if (state.mode === 'receive' && state.paired && state.roomCode === code && !state.pc) {
+        ensurePeerConnection();
+      }
+    });
   }
 
   function onSharerCleared(msg) {
@@ -1134,7 +1160,7 @@
     document.documentElement.classList.remove('receiver-streaming');
     document.body.classList.remove('receiver-streaming');
     clearStageViewportStyles();
-    el.receiveLobby.hidden = false;
+    el.receiverLobby.hidden = false;
     el.receiveLobbyFileActions.hidden = !state.paired && state.savedFiles.length === 0;
     el.remoteVideo.hidden = true;
     el.remotePhoto.hidden = true;
@@ -1361,7 +1387,10 @@
     return pc;
   }
 
-  function createSharerPeerAndOffer() {
+  async function createSharerPeerAndOffer() {
+    const code = state.roomCode;
+    await waitForConfig();
+    if (state.mode !== 'share' || !state.paired || state.roomCode !== code) return;
     closePeerConnection();
     const pc = ensurePeerConnection();
     try {
@@ -1477,59 +1506,69 @@
     return state.offerChain;
   }
 
-  async function onSignal(msg) {
-    const signal = msg.signal;
-    if (!signal || !state.paired) return;
-    const pc = ensurePeerConnection();
+  function onSignal(msg) {
+    const code = state.roomCode;
+    state.signalChain = state.signalChain
+      .then(async () => {
+        const signal = msg.signal;
+        if (!signal || !state.paired || state.roomCode !== code) return;
+        if (!state.pc) {
+          await waitForConfig();
+          if (!state.paired || state.roomCode !== code) return;
+        }
+        const pc = ensurePeerConnection();
 
-    if (signal.type === 'offer') {
-      try {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal));
-        await flushPendingCandidates(pc);
-        preferVideoCodecs(pc);
+        if (signal.type === 'offer') {
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(signal));
+            await flushPendingCandidates(pc);
+            preferVideoCodecs(pc);
 
-        const rawAnswer = await pc.createAnswer();
-        const tunedAnswer = { type: rawAnswer.type, sdp: tuneSdp(rawAnswer.sdp) };
-        try {
-          await pc.setLocalDescription(tunedAnswer);
-        } catch {
-          await pc.setLocalDescription(rawAnswer);
+            const rawAnswer = await pc.createAnswer();
+            const tunedAnswer = { type: rawAnswer.type, sdp: tuneSdp(rawAnswer.sdp) };
+            try {
+              await pc.setLocalDescription(tunedAnswer);
+            } catch {
+              await pc.setLocalDescription(rawAnswer);
+            }
+
+            sendWs({
+              type: 'signal',
+              signal: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+            });
+          } catch {
+            showLiveAlert('Connection failed. Go back and try again.');
+          }
+          return;
         }
 
-        sendWs({
-          type: 'signal',
-          signal: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
-        });
-      } catch {
-        showLiveAlert('Connection failed. Go back and try again.');
-      }
-      return;
-    }
-
-    if (signal.type === 'answer') {
-      try {
-        await pc.setRemoteDescription(new RTCSessionDescription(signal));
-        await flushPendingCandidates(pc);
-        await applySenderParameters();
-      } catch {
-        if (state.mode === 'share') {
-          showShareActiveMessage('Connection failed. Retrying…');
+        if (signal.type === 'answer') {
+          try {
+            await pc.setRemoteDescription(new RTCSessionDescription(signal));
+            await flushPendingCandidates(pc);
+            await applySenderParameters();
+          } catch {
+            if (state.mode === 'share') {
+              showShareActiveMessage('Connection failed. Retrying…');
+            }
+          }
+          return;
         }
-      }
-      return;
-    }
 
-    if ('candidate' in signal && signal.candidate) {
-      if (pc.remoteDescription && pc.remoteDescription.type) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
-        } catch {
-          // Ignore stale candidates
+        if ('candidate' in signal && signal.candidate) {
+          if (pc.remoteDescription && pc.remoteDescription.type) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+            } catch {
+              // Ignore stale candidates
+            }
+          } else {
+            state.pendingCandidates.push(signal.candidate);
+          }
         }
-      } else {
-        state.pendingCandidates.push(signal.candidate);
-      }
-    }
+      })
+      .catch(() => {});
+    return state.signalChain;
   }
 
   async function flushPendingCandidates(pc) {
@@ -2297,7 +2336,7 @@
     const list = el.filesList;
     list.textContent = '';
     if (state.savedFiles.length === 0) {
-      el.filesEmpty.hidden = false;
+      el.filesEmpty.hidden = Boolean(state.incomingFile);
       list.hidden = true;
       return;
     }
@@ -2620,6 +2659,7 @@
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     let cancelled = false;
     state.sendingFile = true;
+    state.activeTransferKind = kind;
     state.activeTransferCancel = () => {
       cancelled = true;
       sendDataChannelJson({ type: 'file-cancel', id });
@@ -2671,6 +2711,7 @@
     } finally {
       state.sendingFile = false;
       state.activeTransferCancel = null;
+      state.activeTransferKind = null;
     }
   }
 
@@ -2730,10 +2771,11 @@
     }
   }
 
-  function stopLocalMedia({ notify }) {
-    if (state.activeTransferCancel) {
+  function stopLocalMedia({ notify, cancelAllFiles = false }) {
+    if (state.activeTransferCancel && (cancelAllFiles || state.activeTransferKind !== 'file')) {
       state.activeTransferCancel();
       state.activeTransferCancel = null;
+      state.activeTransferKind = null;
     }
 
     const hadTracks = state.localSenders.length > 0;
@@ -2847,7 +2889,9 @@
 
   function presentRemoteStream(stream) {
     if (state.receivedVideoUrl) {
-      URL.revokeObjectURL(state.receivedVideoUrl);
+      if (!state.savedFiles.some((item) => item.url === state.receivedVideoUrl)) {
+        URL.revokeObjectURL(state.receivedVideoUrl);
+      }
       state.receivedVideoUrl = null;
     }
     el.remoteVideo.removeAttribute('src');
@@ -3017,6 +3061,9 @@
         el.receiveTransferLabel.textContent = label;
       }
       showTransferProgress(0, label);
+      if (state.incomingFile.kind === 'file') {
+        openFilesPanel();
+      }
       return;
     }
 
@@ -3025,6 +3072,7 @@
         state.incomingFile = null;
         el.receiveTransferBox.hidden = true;
         hideTransferProgress();
+        renderFilesList();
       }
       return;
     }
@@ -3453,6 +3501,9 @@
       webm: 'video/webm',
       ogv: 'video/ogg',
     };
-    return map[ext] || (kind === 'image' ? 'image/jpeg' : 'video/mp4');
+    if (map[ext]) return map[ext];
+    if (kind === 'image') return 'image/jpeg';
+    if (kind === 'video') return 'video/mp4';
+    return 'application/octet-stream';
   }
 })();

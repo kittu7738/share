@@ -346,4 +346,16 @@ test('supports TURN static credentials and HMAC secret and HTTPS redirect in pro
   assert.equal(hmacCfg.hasTurn, true);
   assert.match(hmacCfg.iceServers[1].username, /^\d+:screenbeam$/);
   assert.ok(hmacCfg.iceServers[1].credential.length > 10);
+
+  // Test TURN_URLS without credentials/secret does not falsely claim authenticated TURN
+  await new Promise((resolve) => instance.server.close(resolve));
+  instance = createApp({
+    PORT: 0,
+    NODE_ENV: 'production',
+    TURN_URLS: 'turn:turn.example.com:3478',
+  });
+  addr = await instance.start();
+  prodBase = `http://127.0.0.1:${addr.port}`;
+  const anonTurnCfg = await (await fetch(`${prodBase}/api/config`)).json();
+  assert.equal(anonTurnCfg.hasTurn, false);
 });

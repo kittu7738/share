@@ -71,7 +71,9 @@
   const ZOOM_MAX = 135;
   const ZOOM_STEP = 5;
 
-  // ===== Environment / Capabilities =====
+  // ===== Environment / Capabilities (via centralized compatibility engine) =====
+  const capsApi = window.ScreenBeamCapabilities || null;
+  const caps = capsApi ? capsApi.detect({ window, navigator, document }) : null;
   const ua = navigator.userAgent || '';
   const isLocalhost =
     location.hostname === 'localhost' ||
@@ -79,13 +81,19 @@
     location.hostname === '::1' ||
     location.hostname === '[::1]';
   const isInsecureRemote = !window.isSecureContext && !isLocalhost;
-  const canShareScreen = Boolean(
-    navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function'
-  );
-  const canCaptureVideoEl = (() => {
-    const v = document.createElement('video');
-    return typeof v.captureStream === 'function' || typeof v.mozCaptureStream === 'function';
-  })();
+  const canShareScreen = caps
+    ? caps.capture.screen
+    : Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+  const canStreamCamera = caps
+    ? caps.capture.camera
+    : Boolean(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function');
+  const canCaptureVideoEl = caps
+    ? caps.capture.videoCaptureStream
+    : (() => {
+        const v = document.createElement('video');
+        return typeof v.captureStream === 'function' || typeof v.mozCaptureStream === 'function';
+      })();
+  const canRemotePlayback = caps ? caps.playback.remotePlayback : false;
 
   // ===== DOM =====
   const $ = (id) => document.getElementById(id);
@@ -148,6 +156,7 @@
     btnZoomIn: $('btn-zoom-in'),
     btnStageFullscreen: $('btn-stage-fullscreen'),
     btnStagePip: $('btn-stage-pip'),
+    btnStageCast: $('btn-stage-cast'),
     btnStageDownload: $('btn-stage-download'),
     btnStageFiles: $('btn-stage-files'),
     btnStageStop: $('btn-stage-stop'),
@@ -167,6 +176,7 @@
     pickQualityGroup: $('pick-quality-group'),
     pickQualityDesc: $('pick-quality-desc'),
     btnStartScreen: $('btn-start-screen'),
+    btnStartCamera: $('btn-start-camera'),
     audioTip: $('audio-tip'),
     btnPickMedia: $('btn-pick-media'),
     btnSharePickFiles: $('btn-share-pick-files'),
@@ -190,6 +200,7 @@
     shareProgressBar: $('share-progress-bar'),
     shareProgressFill: $('share-progress-fill'),
     btnShareSendFile: $('btn-share-send-file'),
+    btnSwitchCamera: $('btn-switch-camera'),
     btnShareLiveFiles: $('btn-share-live-files'),
     btnStopSharing: $('btn-stop-sharing'),
 
@@ -263,7 +274,8 @@
     fpsPreset: loadSavedFps(), // 15 | 30 | 60
     autoTierIndex: detectInitialAutoTier(), // 0=480p, 1=720p, 2=1080p
     goodStatsStreak: 0,
-    shareKind: 'idle', // 'idle' | 'screen' | 'video' | 'photo' | 'video-transfer'
+    shareKind: 'idle', // 'idle' | 'screen' | 'camera' | 'video' | 'photo' | 'video-transfer'
+    cameraFacing: caps && caps.isMobileOrTablet ? 'environment' : 'user',
     shareLabel: '',
     localStream: null,
     localSenders: [],
@@ -352,14 +364,23 @@
   }
 
   function configureDeviceCapabilities() {
+    el.btnStageCast.hidden = !canRemotePlayback;
+    el.btnStartCamera.hidden = !canStreamCamera;
     if (!canShareScreen) {
-      el.btnChooseShare.textContent = 'Send photos or videos';
       el.btnStartScreen.hidden = true;
       el.audioTip.hidden = true;
-      el.btnPickMedia.className = 'btn btn-primary btn-large btn-full';
+      if (canStreamCamera) {
+        el.btnStartCamera.className = 'btn btn-primary btn-large btn-full';
+        el.btnPickMedia.className = 'btn btn-secondary btn-large btn-full';
+      } else {
+        el.btnPickMedia.className = 'btn btn-primary btn-large btn-full';
+      }
       el.btnPickMedia.textContent = 'Choose photo, video, or file';
       el.sharePickInstruction.textContent =
-        "This browser can't share your screen. Choose a photo, video, or file to send.";
+        (caps && caps.screenCaptureNote) ||
+        "This browser can't share your screen. Stream your camera or choose a photo, video, or file to send.";
+    } else if (caps && caps.screenCaptureNote) {
+      el.audioTip.textContent = caps.screenCaptureNote;
     }
   }
 
@@ -489,6 +510,7 @@
     el.btnZoomReset.addEventListener('click', () => setZoom(100));
     el.btnStageFullscreen.addEventListener('click', toggleFullscreen);
     el.btnStagePip.addEventListener('click', togglePictureInPicture);
+    el.btnStageCast.addEventListener('click', triggerRemotePlayback);
     el.btnStageStop.addEventListener('click', kickSharer);
     el.btnPhotoPrev.addEventListener('click', () => stepPhoto(-1));
     el.btnPhotoNext.addEventListener('click', () => stepPhoto(1));
@@ -587,6 +609,8 @@
       btn.addEventListener('click', () => setFpsPreset(Number(btn.getAttribute('data-fps'))));
     });
     el.btnStartScreen.addEventListener('click', startScreenShare);
+    el.btnStartCamera.addEventListener('click', startCameraStream);
+    el.btnSwitchCamera.addEventListener('click', switchCameraFacing);
     el.btnPickMedia.addEventListener('click', () => {
       el.mediaFileInput.value = '';
       el.mediaFileInput.click();
@@ -622,20 +646,57 @@
   }
 
   function handleGlobalKeydown(e) {
-    if (state.mode !== 'receive') return;
     const tag = (e.target && e.target.tagName) || '';
+    const key = String(e.key || '').toLowerCase();
+    const code = e.keyCode || e.which || 0;
+
+    // Smart TV remote Back keys (Samsung Tizen 10009, LG webOS 461, Android TV BrowserBack)
+    if (key === 'browserback' || key === 'goback' || code === 10009 || code === 461) {
+      e.preventDefault();
+      if (!el.filesPanel.hidden) {
+        closeFilesPanel();
+      } else if (state.mode !== 'home') {
+        leaveToHome(true);
+      }
+      return;
+    }
+
+    // D-pad arrow navigation across visible buttons for TV remotes (skip sliders/inputs)
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && (key === 'arrowleft' || key === 'arrowright' || key === 'arrowup' || key === 'arrowdown')) {
+      const isPhotoStep = state.mode === 'receive' && state.remoteStreamKind === 'photo' && state.receivedPhotos.length > 1 && (key === 'arrowleft' || key === 'arrowright');
+      if (!isPhotoStep) {
+        if (state.mode === 'receive' && isStageMediaVisible()) wakeReceiverControls();
+        const activeView = el.filesPanel.hidden
+          ? (state.mode === 'home' ? el.viewHome : state.mode === 'receive' ? el.viewReceive : el.viewShare)
+          : el.filesPanel;
+        if (activeView && typeof activeView.querySelectorAll === 'function') {
+          const focusables = Array.from(activeView.querySelectorAll('button, a[href], input')).filter(
+            (node) => !node.hidden && !node.disabled && node.offsetParent !== null
+          );
+          if (focusables.length > 0) {
+            const idx = focusables.indexOf(document.activeElement);
+            const delta = (key === 'arrowright' || key === 'arrowdown') ? 1 : -1;
+            const next = idx >= 0 ? (idx + delta + focusables.length) % focusables.length : 0;
+            focusables[next].focus();
+            e.preventDefault();
+            return;
+          }
+        }
+      }
+    }
+
+    if (state.mode !== 'receive') return;
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
     wakeReceiverControls();
 
-    const key = e.key.toLowerCase();
     if (key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault();
       toggleFullscreen();
     } else if (key === 'm' && isShowingVideo()) {
       e.preventDefault();
       toggleReceiverMute();
-    } else if ((key === ' ' || key === 'k') && isShowingVideo() && tag !== 'BUTTON') {
+    } else if ((key === ' ' || key === 'k' || key === 'mediaplaypause' || code === 179 || code === 415) && isShowingVideo() && tag !== 'BUTTON') {
       e.preventDefault();
       toggleReceiverPlay();
     } else if (key === 'arrowleft' && state.remoteStreamKind === 'photo' && state.receivedPhotos.length > 1) {
@@ -1044,8 +1105,11 @@
         sendOffer({ iceRestart: true });
       }
       const vTrack = state.localStream && state.localStream.getVideoTracks()[0];
-      if (state.shareKind === 'screen' && (!vTrack || vTrack.readyState === 'ended')) {
-        showShareActiveMessage('Screen sharing ended while offline. Click "Choose screen" to start again.');
+      if ((state.shareKind === 'screen' || state.shareKind === 'camera') && (!vTrack || vTrack.readyState === 'ended')) {
+        const msg = state.shareKind === 'camera'
+          ? 'Camera stream ended while offline. Click "Share camera" to start again.'
+          : 'Screen sharing ended while offline. Click "Choose screen" to start again.';
+        showShareActiveMessage(msg);
       }
     }
   }
@@ -1841,6 +1905,9 @@
   }
 
   function detectInitialAutoTier() {
+    if (caps && caps.performance && typeof caps.performance.recommendedTierIndex === 'number') {
+      return caps.performance.recommendedTierIndex;
+    }
     try {
       const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
       if (conn) {
@@ -1930,7 +1997,7 @@
   async function applyActiveQualityToStream({ renegotiate = false } = {}) {
     const track = state.localStream && state.localStream.getVideoTracks()[0];
     const preset = getActiveQuality();
-    if (track && state.shareKind === 'screen') {
+    if (track && (state.shareKind === 'screen' || state.shareKind === 'camera')) {
       try {
         await track.applyConstraints({
           width: { ideal: preset.width, max: preset.width },
@@ -1988,21 +2055,22 @@
     const isShared = !sharedMimes || sharedMimes.has(mime);
     const baseOffset = isShared ? 0 : 20;
 
+    const preferred = capsApi && typeof capsApi.pickPreferredVideoCodecs === 'function'
+      ? capsApi.pickPreferredVideoCodecs(caps, state.peerVideoMimeTypes)
+      : ['video/h264', 'video/vp9', 'video/av1', 'video/vp8'];
+    const orderIdx = preferred.indexOf(mime);
     if (mime === 'video/h264') {
+      const h264Base = orderIdx >= 0 ? baseOffset + orderIdx * 4 : baseOffset;
       if (fmtp.includes('packetization-mode=1')) {
-        if (/profile-level-id=64/.test(fmtp)) return baseOffset + 0; // High profile (great 1080p60/4K hw decode)
-        if (/profile-level-id=4d/.test(fmtp)) return baseOffset + 1; // Main profile
-        if (/profile-level-id=42e0/.test(fmtp)) return baseOffset + 2; // Constrained Baseline
-        return baseOffset + 3;
+        if (/profile-level-id=64/.test(fmtp)) return h264Base + 0;
+        if (/profile-level-id=4d/.test(fmtp)) return h264Base + 1;
+        if (/profile-level-id=42e0/.test(fmtp)) return h264Base + 2;
+        return h264Base + 3;
       }
-      return baseOffset + 4;
+      return h264Base + 3;
     }
-    if (mime === 'video/vp9') {
-      return fmtp.includes('profile-id=0') ? baseOffset + 5 : baseOffset + 6;
-    }
-    if (mime === 'video/av1') return baseOffset + 7;
-    if (mime === 'video/vp8') return baseOffset + 8;
-    return baseOffset + 15;
+    if (orderIdx >= 0) return baseOffset + orderIdx * 4 + (mime === 'video/vp9' && fmtp.includes('profile-id=0') ? 0 : 1);
+    return baseOffset + 18;
   }
 
   function preferVideoCodecs(pc) {
@@ -2294,7 +2362,7 @@
         state.isStuttering = rxStutter || state.stutterStreak >= 2;
 
         // Adaptive Auto stepping (hysteresis: 2 stressed samples -> step down; 6 clean -> step up)
-        if (state.resolutionPreset === 'auto' && state.shareKind === 'screen') {
+        if (state.resolutionPreset === 'auto' && (state.shareKind === 'screen' || state.shareKind === 'camera')) {
           if (stressed && state.stutterStreak >= 2 && state.autoTierIndex > 0) {
             state.autoTierIndex -= 1;
             state.stutterStreak = 0;
@@ -2397,13 +2465,172 @@
         },
       });
     } catch (err) {
-      if (err && (err.name === 'OverconstrainedError' || err.name === 'TypeError')) {
-        return navigator.mediaDevices.getDisplayMedia({
-          video: { width: { ideal: preset.width }, height: { ideal: preset.height }, frameRate: { ideal: preset.fps } },
-          audio: true,
-        });
+      const name = err && err.name;
+      if (name === 'OverconstrainedError' || name === 'TypeError' || name === 'NotSupportedError' || name === 'InvalidStateError') {
+        try {
+          return await navigator.mediaDevices.getDisplayMedia({
+            video: { width: { ideal: preset.width }, height: { ideal: preset.height }, frameRate: { ideal: preset.fps } },
+            audio: true,
+          });
+        } catch (err2) {
+          const name2 = err2 && err2.name;
+          if (name2 === 'NotAllowedError' || name2 === 'AbortError') throw err2;
+          return navigator.mediaDevices.getDisplayMedia({
+            video: { width: { ideal: preset.width }, height: { ideal: preset.height } },
+            audio: false,
+          });
+        }
       }
       throw err;
+    }
+  }
+
+  // ===== Camera Streaming (works on Android, iPhone, iPad, Chromebooks, laptops) =====
+  async function captureCameraStream(facingMode) {
+    const preset = getActiveQuality();
+    const videoPrimary = {
+      facingMode: { ideal: facingMode },
+      width: { ideal: preset.width },
+      height: { ideal: preset.height },
+      frameRate: { ideal: preset.fps },
+    };
+    try {
+      return await navigator.mediaDevices.getUserMedia({ video: videoPrimary, audio: true });
+    } catch (err) {
+      const name = err && err.name;
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        // Retry video-only in case mic permission was denied or unavailable
+        return navigator.mediaDevices.getUserMedia({ video: videoPrimary, audio: false });
+      }
+      if (name === 'OverconstrainedError' || name === 'TypeError' || name === 'NotFoundError') {
+        try {
+          return await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facingMode } }, audio: false });
+        } catch {
+          return navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
+      }
+      throw err;
+    }
+  }
+
+  async function updateSwitchCameraVisibility() {
+    if (state.shareKind !== 'camera' || !canStreamCamera) {
+      el.btnSwitchCamera.hidden = true;
+      return;
+    }
+    if (caps && caps.isMobileOrTablet) {
+      el.btnSwitchCamera.hidden = false;
+      return;
+    }
+    try {
+      if (navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function') {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        const cams = list.filter((d) => d.kind === 'videoinput');
+        el.btnSwitchCamera.hidden = cams.length < 2;
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    el.btnSwitchCamera.hidden = true;
+  }
+
+  async function startCameraStream() {
+    if (!canStreamCamera || !state.paired) return;
+    hideMessage(el.sharePickAlert);
+
+    let stream;
+    try {
+      stream = await captureCameraStream(state.cameraFacing);
+    } catch (err) {
+      const name = err && err.name;
+      const msg = (name === 'NotAllowedError' || name === 'SecurityError')
+        ? 'Camera access was denied. Allow camera permission in your browser settings and try again.'
+        : (name === 'NotFoundError')
+          ? 'No camera was found on this device.'
+          : 'Could not start camera streaming. Please try again.';
+      showMessage(el.sharePickAlert, msg);
+      return;
+    }
+
+    stopLocalMedia({ notify: false });
+    state.shareKind = 'camera';
+    state.shareLabel = 'Camera';
+    state.localStream = stream;
+
+    const videoTracks = stream.getVideoTracks();
+    const audioTracks = stream.getAudioTracks();
+    state.localHasAudio = audioTracks.length > 0;
+
+    if (videoTracks[0]) {
+      try {
+        if ('contentHint' in videoTracks[0]) videoTracks[0].contentHint = 'motion';
+      } catch {
+        // ignore
+      }
+      videoTracks[0].addEventListener('ended', () => {
+        if (state.localStream === stream) stopLocalMedia({ notify: true });
+      });
+    }
+
+    el.shareLiveHeading.textContent = 'Streaming your camera.';
+    showSharerLiveUI({ showVideo: true, showVideoControls: false, showPhoto: false, stream });
+    updateSharerAudioNote();
+    updateSwitchCameraVisibility();
+    attachStreamAndRenegotiate(stream, 'camera', 'Camera');
+  }
+
+  async function switchCameraFacing() {
+    if (state.shareKind !== 'camera' || !canStreamCamera) return;
+    const nextFacing = state.cameraFacing === 'environment' ? 'user' : 'environment';
+    let nextStream;
+    try {
+      nextStream = await captureCameraStream(nextFacing);
+    } catch {
+      showMessage(el.shareLiveAlert, 'Could not switch camera.');
+      return;
+    }
+    const newVideo = nextStream.getVideoTracks()[0];
+    if (!newVideo) {
+      for (const t of nextStream.getTracks()) { try { t.stop(); } catch { /* ignore */ } }
+      return;
+    }
+    for (const t of nextStream.getAudioTracks()) { try { t.stop(); } catch { /* ignore */ } }
+
+    state.cameraFacing = nextFacing;
+    const oldStream = state.localStream;
+    const oldVideo = oldStream && oldStream.getVideoTracks()[0];
+    const videoSender = state.pc && state.pc.getSenders
+      ? state.pc.getSenders().find((s) => s.track && s.track.kind === 'video')
+      : null;
+
+    if (videoSender && typeof videoSender.replaceTrack === 'function') {
+      try { await videoSender.replaceTrack(newVideo); } catch { /* ignore */ }
+    }
+    if (oldStream) {
+      if (oldVideo) {
+        try { oldStream.removeTrack(oldVideo); oldVideo.stop(); } catch { /* ignore */ }
+      }
+      oldStream.addTrack(newVideo);
+      el.localPreview.srcObject = oldStream;
+    } else {
+      state.localStream = nextStream;
+      el.localPreview.srcObject = nextStream;
+    }
+    newVideo.addEventListener('ended', () => {
+      if (state.localStream && state.localStream.getVideoTracks()[0] === newVideo) {
+        stopLocalMedia({ notify: true });
+      }
+    });
+  }
+
+  async function triggerRemotePlayback() {
+    const v = el.remoteVideo;
+    if (!v || !v.remote || typeof v.remote.prompt !== 'function') return;
+    try {
+      await v.remote.prompt();
+    } catch {
+      // User cancelled or no cast target available
     }
   }
 
@@ -3404,7 +3631,8 @@
       el.localPreview.muted = true;
       el.localPreview.play().catch(() => {});
     } else if (!showVideo) {
-      el.localPreview.pause();
+      el.btnSwitchCamera.hidden = true;
+    el.localPreview.pause();
       el.localPreview.srcObject = null;
     }
   }
@@ -3412,10 +3640,12 @@
   function updateSharerAudioNote() {
     if (state.localHasAudio) {
       el.shareAudioNote.className = 'status-line';
-      el.shareAudioNote.textContent = 'Sound is on.';
+      el.shareAudioNote.textContent = state.shareKind === 'camera' ? 'Microphone audio is on.' : 'Sound is on.';
     } else {
       el.shareAudioNote.className = 'status-line warn-text';
-      el.shareAudioNote.textContent = 'No audio captured — video only. For sound, share a browser tab with "Share audio" checked.';
+      el.shareAudioNote.textContent = state.shareKind === 'camera'
+        ? 'No microphone audio — video only.'
+        : 'No audio captured — video only. For sound, share a browser tab with "Share audio" checked.';
     }
   }
 
@@ -3457,6 +3687,7 @@
       state.localVideoSourceEl = null;
     }
 
+    el.btnSwitchCamera.hidden = true;
     el.localPreview.pause();
     el.localPreview.srcObject = null;
     el.localPreview.removeAttribute('src');

@@ -47,6 +47,10 @@ button {
   outline-offset: 4px;
 }
 
+button, input, a {
+  touch-action: manipulation;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

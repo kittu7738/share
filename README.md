@@ -25,8 +25,35 @@ A lightweight, no-login web app for mirroring a laptop screen (with audio) and s
 - **Receiver display controls:** Fixed full-viewport video (`100vw × 100dvh`) with **Fill** (`object-fit: fill`, default), **Crop** (`cover`), and **Original shape** (`contain`), persistent **Zoom** (75%–135%), auto-hiding controls after 3 s of inactivity, **Full screen** (with WebKit fallback and double-click toggle), and **Tap for full screen** overlay.
 - **Picture-in-Picture (PiP):** Receivers show a **PiP** button where `pictureInPictureEnabled` / WebKit PiP is supported, and hide it automatically on unsupported browsers.
 - **Screen Wake Lock:** Requests a wake lock on supported receiver devices only while video or photo playback is active and visible; releases it on stop, disconnect, room expiry, or when the tab becomes hidden (`visibilitychange`).
+- **Intelligent compatibility engine (`public/capabilities.js`):** Detects device/OS category (Android phone/tablet, iPhone, iPad desktop-UA, Mac, Windows, Linux, Chromebook, Android TV, Google TV, Samsung Tizen, LG webOS), available capture/playback APIs, codec capabilities, and performance hints. Picks optimal hardware-friendly codecs (H.264 first on Smart TVs/Safari/mobile), sets initial `Auto` quality tier, and applies legitimate fallbacks (`getDisplayMedia` full → relaxed → video-only; `getUserMedia` camera → relaxed → video-only; video `captureStream()` → DataChannel chunks).
+- **Camera streaming & TV remote support:** Any device with a camera (including Android phones/tablets and iPhones/iPads where web screen capture is blocked by the OS) can stream live camera video (with front/back **Switch camera** using `replaceTrack`) and optional mic audio. Includes **Cast** (`Remote Playback API`) when supported, D-pad arrow focus navigation, `MediaPlayPause`, and Smart TV Back keys (Samsung Tizen `10009`, LG webOS `461`, Android TV `BrowserBack`).
 - **System audio awareness & autoplay handling:** Requests raw audio capture (echo cancellation, noise suppression, and auto gain control off) and warns both devices when no audio track was captured. Shows a large **Unmute** / **Play with sound** overlay if browser autoplay policies block audio.
-- **Phone & tablet fallback:** Hides screen sharing when `getDisplayMedia` is unavailable (e.g. iPhone/iPad Safari) and keeps photo, video, and arbitrary file transfer available.
+- **Phone & tablet fallback:** Hides screen sharing when the browser/OS does not support `getDisplayMedia` (Android browsers and all iOS/iPadOS browsers) and promotes **Share camera**, **Photos/Videos**, and **Files** while keeping **Receive** fully available.
+
+## Device compatibility matrix
+
+Legend: **Theory** = supported by platform/browser APIs, not yet verified on physical hardware in this environment. **Mock** = logic exercised in Node/mock-DOM tests. **No** = blocked by OS/browser security policy (requires a native app — Android `MediaProjection` or Apple `ReplayKit` — to enable full OS screen capture).
+
+| Device category | Send screen | Receive screen | Send audio | Receive audio | Camera stream | Photo & video share | Send files | Receive files |
+|---|---|---|---|---|---|---|---|---|
+| Android phone (Chrome/Edge/FF) | **No** (OS policy; Mock) | Theory | Mic only (Theory) | Theory | Theory | Theory | Theory | Theory |
+| Android tablet | **No** (OS policy; Mock) | Theory | Mic only (Theory) | Theory | Theory | Theory | Theory | Theory |
+| iPhone (WebKit / all browsers) | **No** (WebKit; Mock) | Theory | Mic only (Theory) | Theory | Mock / Theory | Theory | Theory | Theory |
+| iPad (WebKit / desktop UA) | **No** (WebKit; Mock) | Theory | Mic only (Theory) | Theory | Theory | Theory | Theory | Theory |
+| MacBook / Mac desktop | Theory | Theory | Tab / virtual driver | Theory | Theory | Theory | Theory | Theory |
+| Windows laptop / desktop | Theory | Theory | System / tab (Theory) | Theory | Theory | Theory | Theory | Theory |
+| Linux computer (PipeWire) | Theory | Theory | Portal-dependent | Theory | Theory | Theory | Theory | Theory |
+| Chromebook | Theory | Theory | Tab / system (Theory) | Theory | Theory | Theory | Theory | Theory |
+| Android TV (Chromium) | **No** (typ. no capture) | Theory | No / mic only | Theory | If USB cam | Theory | Theory | Theory |
+| Google TV (Chromium) | **No** (typ. no capture) | Theory | No / mic only | Theory | If USB cam | Theory | Theory | Theory |
+| Samsung Smart TV (Tizen) | **No** | Variable / Limited* | No | Variable* | No | Limited* | Limited* | Limited* |
+| LG Smart TV (webOS 5.0+) | **No** | Theory (HTTPS) | No | Theory | No | Theory | Theory | Theory |
+
+\* Built-in Samsung Tizen browsers vary by model year for WebRTC performance (720p/480p recommended). Full native reliability on Tizen requires a packaged native app (e.g., AVPlay / native WebRTC).
+
+## Architecture note (WebTransport vs WebRTC)
+
+WebTransport is a client-to-server HTTP/3/QUIC protocol (not peer-to-peer and not supported by standard HTTP/1.1+WebSocket Node hosting on Render). ScreenBeam keeps **WebRTC media + DataChannel** over **WebSocket signaling** with STUN/TURN for true peer-to-peer connectivity across all modern devices.
 
 ## Security & privacy
 

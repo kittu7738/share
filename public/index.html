@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark">
   <title>ScreenBeam</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-  <link rel="stylesheet" href="/styles.css?v=7">
+  <link rel="stylesheet" href="/styles.css?v=8">
 </head>
 <body>
   <div id="app" class="app">
@@ -24,10 +24,10 @@
     <main id="view-home" class="view view-home">
       <div class="home-actions">
         <button id="btn-choose-share" class="btn btn-primary btn-home" type="button">
-          Share my screen
+          Share / Send
         </button>
         <button id="btn-choose-receive" class="btn btn-secondary btn-home" type="button">
-          Receive on this screen
+          Receive
         </button>
       </div>
     </main>
@@ -121,6 +121,7 @@
             </div>
             <button id="btn-stage-fullscreen" class="btn btn-primary btn-stage-fs" type="button">Full screen</button>
             <button id="btn-stage-pip" class="btn btn-secondary" type="button" hidden>PiP</button>
+            <button id="btn-stage-cast" class="btn btn-secondary" type="button" hidden>Cast</button>
             <a id="btn-stage-download" class="btn btn-secondary btn-download" href="#" download="" hidden>Download</a>
             <button id="btn-stage-files" class="btn btn-secondary" type="button">Files</button>
             <button id="btn-stage-stop" class="btn btn-danger" type="button">Stop</button>
@@ -183,6 +184,10 @@
             Choose screen
           </button>
 
+          <button id="btn-start-camera" class="btn btn-secondary btn-large btn-full" type="button" hidden>
+            Share camera
+          </button>
+
           <p id="audio-tip" class="hint-line">
             For sound, check "Share audio" (on Mac, share a browser tab).
           </p>
@@ -236,6 +241,7 @@
           </div>
 
           <div class="inline-actions">
+            <button id="btn-switch-camera" class="btn btn-secondary" type="button" hidden>Switch camera</button>
             <button id="btn-share-send-file" class="btn btn-secondary" type="button">Send file</button>
             <button id="btn-share-live-files" class="btn btn-secondary" type="button" hidden>Files (0)</button>
           </div>
@@ -286,6 +292,7 @@
 
   </div>
 
-  <script src="/app.js?v=7" defer></script>
+  <script src="/capabilities.js?v=8" defer></script>
+  <script src="/app.js?v=8" defer></script>
 </body>
 </html>

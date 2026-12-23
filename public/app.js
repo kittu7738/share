@@ -15,6 +15,13 @@
   const MAX_RECEIVED_PHOTOS = 25;
   const LARGE_VIDEO_BYTES = 200 * 1024 * 1024;
   const CONTROLS_IDLE_MS = 3000;
+  const FIT_MODE_STORAGE_KEY = 'screenbeam_fit_mode';
+  const FIT_MODES = ['fill', 'stretch', 'fit'];
+  const FIT_MODE_CSS = {
+    fill: 'cover',
+    stretch: 'fill',
+    fit: 'contain',
+  };
   const ZOOM_STORAGE_KEY = 'screenbeam_zoom_percent';
   const ZOOM_MIN = 75;
   const ZOOM_MAX = 115;
@@ -80,7 +87,9 @@
     receiverControls: $('receiver-controls'),
     btnStagePlay: $('btn-stage-play'),
     btnStageMute: $('btn-stage-mute'),
-    btnStageFit: $('btn-stage-fit'),
+    btnModeFill: $('btn-mode-fill'),
+    btnModeStretch: $('btn-mode-stretch'),
+    btnModeFit: $('btn-mode-fit'),
     btnZoomOut: $('btn-zoom-out'),
     btnZoomReset: $('btn-zoom-reset'),
     btnZoomIn: $('btn-zoom-in'),
@@ -184,7 +193,7 @@
     currentPhotoIndex: -1,
     incomingFile: null,
     controlsHideTimer: null,
-    fitMode: 'contain', // 'contain' | 'cover'
+    fitMode: loadSavedFitMode(), // 'fill' | 'stretch' | 'fit'
     zoomPercent: loadSavedZoom(),
     orientationTimer: null,
     wakeLock: null,
@@ -199,6 +208,7 @@
     }
 
     configureDeviceCapabilities();
+    applyFitMode();
     applyZoom();
     bindEvents();
     loadConfig();
@@ -298,7 +308,9 @@
     el.btnOverlayPlay.addEventListener('click', handleOverlayPlay);
     el.btnStagePlay.addEventListener('click', toggleReceiverPlay);
     el.btnStageMute.addEventListener('click', toggleReceiverMute);
-    el.btnStageFit.addEventListener('click', toggleFitMode);
+    el.btnModeFill.addEventListener('click', () => setFitMode('fill'));
+    el.btnModeStretch.addEventListener('click', () => setFitMode('stretch'));
+    el.btnModeFit.addEventListener('click', () => setFitMode('fit'));
     el.btnZoomOut.addEventListener('click', () => changeZoom(-ZOOM_STEP));
     el.btnZoomIn.addEventListener('click', () => changeZoom(ZOOM_STEP));
     el.btnZoomReset.addEventListener('click', () => setZoom(100));
@@ -954,7 +966,6 @@
     hideLiveAlert();
     el.autoplayOverlay.hidden = true;
     el.photoControls.hidden = true;
-    state.fitMode = 'contain';
     applyFitMode();
   }
 
@@ -1067,7 +1078,6 @@
     el.receiverNoAudio.hidden = true;
     el.autoplayOverlay.hidden = true;
     el.photoControls.hidden = true;
-    state.fitMode = 'contain';
     applyFitMode();
   }
 
@@ -2321,7 +2331,33 @@
     updatePhotoControls();
   }
 
-  // ===== Fit / Fill Toggle, Viewport Auto-Fit & Saved TV Zoom =====
+  // ===== Display Mode (Fill / Stretch / Fit), Viewport Auto-Fit & Saved TV Zoom =====
+  function loadSavedFitMode() {
+    try {
+      const raw = localStorage.getItem(FIT_MODE_STORAGE_KEY);
+      if (FIT_MODES.includes(raw)) return raw;
+    } catch {
+      // Ignore storage errors on restricted TV/private browsers
+    }
+    return 'fill';
+  }
+
+  function saveFitMode(mode) {
+    try {
+      localStorage.setItem(FIT_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function setFitMode(mode) {
+    if (!FIT_MODES.includes(mode)) return;
+    state.fitMode = mode;
+    saveFitMode(mode);
+    applyFitMode();
+    wakeReceiverControls();
+  }
+
   function loadSavedZoom() {
     try {
       const raw = Number(localStorage.getItem(ZOOM_STORAGE_KEY));
@@ -2366,6 +2402,8 @@
 
   function handleViewportChange() {
     if (!el.receiverStage.classList.contains('is-streaming')) return;
+    applyFitMode();
+    applyZoom();
     syncStageViewport();
   }
 
@@ -2392,7 +2430,7 @@
       return;
     }
     if (getFullscreenElement()) {
-      // Let native fullscreen rules own dimensions without stale viewport offsets
+      // Let native fullscreen CSS (position: fixed; 100vw x 100dvh) own dimensions without stale offsets
       clearStageViewportStyles();
       return;
     }
@@ -2402,36 +2440,41 @@
     const left = Math.round(vv ? vv.offsetLeft : 0);
     const top = Math.round(vv ? vv.offsetTop : 0);
     if (width > 0 && height > 0) {
-      el.receiverStage.style.width = `${width}px`;
-      el.receiverStage.style.height = `${height}px`;
-      el.receiverStage.style.left = `${left}px`;
-      el.receiverStage.style.top = `${top}px`;
+      const targets = [el.receiverStage, el.remoteVideo, el.remotePhoto];
+      for (const target of targets) {
+        target.style.width = `${width}px`;
+        target.style.height = `${height}px`;
+        target.style.left = `${left}px`;
+        target.style.top = `${top}px`;
+      }
     }
   }
 
   function clearStageViewportStyles() {
-    el.receiverStage.style.width = '';
-    el.receiverStage.style.height = '';
-    el.receiverStage.style.left = '';
-    el.receiverStage.style.top = '';
-  }
-
-  function toggleFitMode() {
-    state.fitMode = state.fitMode === 'cover' ? 'contain' : 'cover';
-    applyFitMode();
-    wakeReceiverControls();
+    const targets = [el.receiverStage, el.remoteVideo, el.remotePhoto];
+    for (const target of targets) {
+      target.style.width = '';
+      target.style.height = '';
+      target.style.left = '';
+      target.style.top = '';
+    }
   }
 
   function applyFitMode() {
-    const isCover = state.fitMode === 'cover';
-    el.remoteVideo.classList.toggle('fit-cover', isCover);
-    el.remotePhoto.classList.toggle('fit-cover', isCover);
-    el.btnStageFit.textContent = isCover ? 'Fill' : 'Fit';
-    el.btnStageFit.setAttribute('aria-pressed', String(isCover));
-    el.btnStageFit.setAttribute(
-      'aria-label',
-      isCover ? 'Fill — click to fit without cropping' : 'Fit — click to fill screen'
-    );
+    const mode = FIT_MODES.includes(state.fitMode) ? state.fitMode : 'fill';
+    const cssFit = FIT_MODE_CSS[mode];
+    const mediaEls = [el.remoteVideo, el.remotePhoto];
+    for (const media of mediaEls) {
+      media.classList.remove('mode-fill', 'mode-stretch', 'mode-fit');
+      media.classList.add(`mode-${mode}`);
+      media.style.objectFit = cssFit;
+    }
+    el.btnModeFill.classList.toggle('btn-mode-active', mode === 'fill');
+    el.btnModeStretch.classList.toggle('btn-mode-active', mode === 'stretch');
+    el.btnModeFit.classList.toggle('btn-mode-active', mode === 'fit');
+    el.btnModeFill.setAttribute('aria-pressed', String(mode === 'fill'));
+    el.btnModeStretch.setAttribute('aria-pressed', String(mode === 'stretch'));
+    el.btnModeFit.setAttribute('aria-pressed', String(mode === 'fit'));
   }
 
   // ===== Controls Auto-Hide (instant, no animation) =====
@@ -2514,6 +2557,8 @@
   function updateFullscreenButton() {
     const isFs = Boolean(getFullscreenElement());
     el.btnStageFullscreen.textContent = isFs ? 'Exit full screen' : 'Full screen';
+    applyFitMode();
+    applyZoom();
     syncStageViewport();
   }
 

@@ -431,8 +431,11 @@ body.receiver-streaming::-webkit-scrollbar,
   width: 100vw;
   height: 100vh;
   height: 100dvh;
+  max-width: none;
+  max-height: none;
   margin: 0;
   padding: 0;
+  border: 0;
   background: #000;
   overflow: hidden;
   z-index: 50;
@@ -443,22 +446,38 @@ body.receiver-streaming::-webkit-scrollbar,
   cursor: none !important;
 }
 
-.stage-media {
-  width: 100%;
-  height: 100%;
-  max-width: 100%;
-  max-height: 100%;
+.stage-media,
+.receiver-stage:fullscreen .stage-media,
+.receiver-stage:-webkit-full-screen .stage-media {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
   margin: 0;
   padding: 0;
-  object-fit: contain;
+  border: 0;
+  object-fit: cover;
   object-position: center center;
   transform-origin: center center;
   background: #000;
   display: block;
+  z-index: 1;
 }
 
-.stage-media.fit-cover {
+.stage-media.mode-fill {
   object-fit: cover;
+}
+
+.stage-media.mode-stretch {
+  object-fit: fill;
+}
+
+.stage-media.mode-fit {
+  object-fit: contain;
 }
 
 .stage-notice {
@@ -535,10 +554,38 @@ body.receiver-streaming::-webkit-scrollbar,
   border-top: 2px solid var(--border);
 }
 
+.mode-control,
 .zoom-control {
   display: inline-flex;
   align-items: stretch;
   gap: 0;
+}
+
+.btn-mode {
+  padding: 0.75rem 1.05rem;
+  border-radius: 0;
+  border-left-width: 1px;
+  border-right-width: 1px;
+  white-space: nowrap;
+}
+
+#btn-mode-fill {
+  border-top-left-radius: 14px;
+  border-bottom-left-radius: 14px;
+  border-left-width: 2px;
+}
+
+#btn-mode-fit {
+  border-top-right-radius: 14px;
+  border-bottom-right-radius: 14px;
+  border-right-width: 2px;
+}
+
+.btn-mode-active,
+.btn-mode-active:hover:not(:disabled) {
+  background: var(--text);
+  color: var(--bg);
+  border-color: var(--text);
 }
 
 .btn-zoom {
@@ -584,8 +631,14 @@ body.receiver-streaming::-webkit-scrollbar,
     padding: 0.7rem 1rem;
   }
 
+  .mode-control,
   .zoom-control {
     flex: 1 1 auto;
+  }
+
+  .btn-mode {
+    flex: 1 1 auto;
+    padding: 0.7rem 0.75rem;
   }
 
   .btn-zoom {
